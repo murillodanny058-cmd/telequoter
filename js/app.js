@@ -9,8 +9,9 @@ const RUTAS = {
   inicio:     { t: 'Inicio',       i: 'home',     m: () => import('./vistas/inicio.js') },
   cotizar:    { t: 'Cotizar',      i: 'calc',     m: () => import('./vistas/cotizador.js') },
   historial:  { t: 'Cotizaciones', i: 'list',     m: () => import('./vistas/historial.js') },
+  pedidos:    { t: 'Pedidos',      i: 'box',      m: () => import('./vistas/pedidos.js') },
   clientes:   { t: 'Clientes',     i: 'building', m: () => import('./vistas/clientes.js') },
-  admin:      { t: 'Administración', i: 'gear',   m: () => import('./vistas/admin.js'), admin: true }
+  admin:      { t: 'Administración', tc: 'Admin', i: 'gear',   m: () => import('./vistas/admin.js'), admin: true }
 };
 
 /* ---------- Tema claro / oscuro ---------- */
@@ -91,14 +92,14 @@ function pantallaSinAcceso(motivo) {
 /* ---------- Estructura principal ---------- */
 function shell() {
   const rutas = Object.entries(RUTAS).filter(([, r]) => !r.admin || S.esAdmin);
-  const link = ([k, r]) => `<a href="#/${k}" data-ruta="${k}">${icono(r.i)}<span>${esc(r.t)}</span></a>`;
+  const link = (r, k, corto) => `<a href="#/${k}" data-ruta="${k}">${icono(r.i)}<span>${esc((corto && r.tc) || r.t)}</span></a>`;
   const ini = (S.nombre || '?').trim()[0]?.toUpperCase() || '?';
   const temaIco = icono(temaActual() === 'dark' ? 'sun' : 'moon');
   root.innerHTML = `
   <div class="app">
     <aside class="sidebar">
       <div class="brand"><div class="brand-mark">TQ</div><div><div class="brand-name">TeleQuoter</div><div class="brand-sub">${esc(S.empresa?.nombre || 'Cotizador y CRM')}</div></div></div>
-      <nav class="nav" aria-label="Principal">${rutas.map(link).join('')}</nav>
+      <nav class="nav" aria-label="Principal">${rutas.map(([k, r]) => link(r, k)).join('')}</nav>
       <div class="side-foot">
         <div class="me"><div class="avatar">${esc(ini)}</div><div style="min-width:0"><div class="me-name">${esc(S.nombre)}</div><div class="me-role">${S.esAdmin ? 'Administrador' : 'Vendedor'}</div></div></div>
         <div class="side-actions">
@@ -116,7 +117,7 @@ function shell() {
       </header>
       <main class="main" id="vista" tabindex="-1"></main>
     </div>
-    <nav class="tabbar" aria-label="Principal">${rutas.map(link).join('')}</nav>
+    <nav class="tabbar" aria-label="Principal">${rutas.map(([k, r]) => link(r, k, true)).join('')}</nav>
   </div>`;
   $$('[data-tema]').forEach(b => b.onclick = alternarTema);
   $$('[data-salir]').forEach(b => b.onclick = async () => {
@@ -125,25 +126,31 @@ function shell() {
   });
 }
 
-let vistaActual = null;
+let vistaActual = null, navegacion = 0;
 export function irA(ruta) { location.hash = '#/' + ruta; }
 
 async function navegar() {
+  const turno = ++navegacion;
   const [k = 'inicio', ...params] = location.hash.replace(/^#\/?/, '').split('/').map(decodeURIComponent);
   const r = RUTAS[k] && (!RUTAS[k].admin || S.esAdmin) ? k : 'inicio';
   $$('[data-ruta]').forEach(a => { if (a.dataset.ruta === r) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   document.title = `${RUTAS[r].t} · TeleQuoter`;
-  const cont = $('#vista');
-  if (!cont) return;
+  const vista = $('#vista');
+  if (!vista) return;
+  /* Cada navegación pinta en su propia caja: si la anterior termina tarde, no pisa la actual */
+  const cont = document.createElement('div');
   try {
     vistaActual?.salir?.();
     const mod = await RUTAS[r].m();
     vistaActual = mod;
-    cont.innerHTML = '';
+    if (turno !== navegacion) return;
+    vista.replaceChildren(cont);
     await mod.render(cont, params);
-    window.scrollTo(0, 0);
+    if (turno === navegacion) window.scrollTo(0, 0);
   } catch (e) {
+    if (turno !== navegacion) return;
     console.error(e);
+    vista.replaceChildren(cont);
     cont.innerHTML = `<div class="page"><div class="card card-pad"><h2>No se pudo cargar esta sección</h2><p class="muted" style="margin-top:6px">${esc(D.mensajeError(e))}</p></div></div>`;
   }
 }
@@ -161,7 +168,7 @@ async function iniciarConsecutivo() {
 
 /* ---------- Ciclo de sesión ---------- */
 D.onAuth(async user => {
-  S.user = user; S.perfil = null; S.cotizaciones = S.clientes = S.usuarios = null; S.borrador = null;
+  S.user = user; S.perfil = null; S.cotizaciones = S.pedidos = S.clientes = S.usuarios = null; S.borrador = null;
   if (!user) { pantallaLogin(); return; }
   root.innerHTML = '<div class="splash"><div class="spinner" aria-label="Cargando"></div></div>';
   try {

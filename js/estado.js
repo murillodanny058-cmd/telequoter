@@ -8,6 +8,7 @@ export const S = {
   get esAdmin() { return this.perfil?.rol === 'admin'; },
   get nombre() { return this.perfil?.nombre || this.user?.displayName || (this.user?.email || '').split('@')[0]; },
   cotizaciones: null,
+  pedidos: null,       // { lista, hayMas }
   clientes: null,
   refs: null,
   usuarios: null,
@@ -18,6 +19,10 @@ export const S = {
 export async function cotizaciones(forzar = false) {
   if (!S.cotizaciones || forzar) S.cotizaciones = await D.listarCotizaciones({ uid: S.user.uid, todas: S.esAdmin });
   return S.cotizaciones;
+}
+export async function pedidos(forzar = false) {
+  if (!S.pedidos || forzar) S.pedidos = await D.listarPedidos({ uid: S.user.uid, todos: S.esAdmin });
+  return S.pedidos;
 }
 export async function clientes(forzar = false) {
   if (!S.clientes || forzar) S.clientes = await D.listarClientes();
@@ -52,4 +57,10 @@ export const ESTADOS = {
   sin_respuesta:  { l: 'Sin respuesta',  c: '' }
 };
 export const estadoDe = c => ESTADOS[c?.estado] ? c.estado : 'borrador';
+export const ESTADOS_PEDIDO = {
+  pendiente:  { l: 'Pendiente',  c: 'amber' },
+  en_proceso: { l: 'En proceso', c: 'blue' },
+  entregado:  { l: 'Entregado',  c: 'green' },
+  cancelado:  { l: 'Cancelado',  c: 'red' }
+};
 export const TIPOS = { cable: 'Cableado', fibra: 'Fibra óptica', cctv: 'CCTV' };
