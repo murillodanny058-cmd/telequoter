@@ -1412,7 +1412,10 @@ footer strong{color:var(--text2)}
         <div class="seg-title">🎯 Segmentación de clientes</div>
         <div class="seg-subtitle">Basado en actividad y valor cotizado — haz clic en un segmento para ver los clientes</div>
       </div>
-      <span id="seg-updated" style="font-size:10px;color:var(--text3)"></span>
+      <div style="display:flex;align-items:center;gap:8px">
+        <span id="seg-updated" style="font-size:10px;color:var(--text3)"></span>
+        <button onclick="actualizarDatos(this)" title="Vuelve a descargar todos los datos de Firebase" style="font-size:11px;padding:4px 10px;border:1px solid var(--border);border-radius:6px;background:#fff;color:var(--text2);cursor:pointer;white-space:nowrap">↻ Actualizar</button>
+      </div>
     </div>
     <div class="seg-grid" id="seg-grid">
       <!-- Campeones -->
@@ -2135,19 +2138,10 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 async function sincronizarConsecutivo() {
-  // Lee TODAS las cotizaciones (de todos los usuarios) para encontrar el consecutivo global más alto
-  // y asignar siempre el siguiente número disponible, sin importar el cliente
+  // Busca el consecutivo global más alto (de todos los usuarios) y asigna el siguiente,
+  // sin descargar toda la colección cada vez (ver consecutivoMaximo)
   try {
-    const snap = await _db.collection('cotizaciones').get();
-    let maxNum = 0;
-    snap.docs.forEach(d => {
-      const consec = (d.data().consec || '');
-      const match = consec.match(/(\d+)$/);
-      if (match) {
-        const num = parseInt(match[1], 10);
-        if (num > maxNum) maxNum = num;
-      }
-    });
+    const maxNum = await consecutivoMaximo();
     const nextNum = String(maxNum + 1).padStart(3, '0');
     const el = document.getElementById('e_consec');
     if (el) {
@@ -3837,23 +3831,27 @@ class _SbQuery {
       if (this._deleteMode) {
         if (idFilter) {
           await _db.collection(this._col).doc(String(idFilter.val)).delete();
+          _almReflejar(this._col, String(idFilter.val), null);
         } else {
           const snap = await this._buildQuery().get();
           const batch = _db.batch();
           snap.docs.forEach(d => batch.delete(d.ref));
           await batch.commit();
+          snap.docs.forEach(d => _almReflejar(this._col, d.id, null));
         }
         return { data: null, error: null };
       }
       // UPDATE
       if (this._updateData) {
         if (idFilter) {
-          await _db.collection(this._col).doc(String(idFilter.val)).update(this._updateData);
+          await _db.collection(this._col).doc(String(idFilter.val)).update(_almSello(this._col, this._updateData));
+          _almReflejar(this._col, String(idFilter.val), this._updateData, { parcial: true });
         } else {
           const snap = await this._buildQuery().get();
           const batch = _db.batch();
-          snap.docs.forEach(d => batch.update(d.ref, this._updateData));
+          snap.docs.forEach(d => batch.update(d.ref, _almSello(this._col, this._updateData)));
           await batch.commit();
+          snap.docs.forEach(d => _almReflejar(this._col, d.id, this._updateData, { parcial: true }));
         }
         return { data: null, error: null };
       }
@@ -3861,17 +3859,21 @@ class _SbQuery {
       if (this._insertData) {
         if (Array.isArray(this._insertData)) {
           const batch = _db.batch();
+          const nuevos = [];
           this._insertData.forEach(item => {
             const ref = item.id ? _db.collection(this._col).doc(item.id) : _db.collection(this._col).doc();
             const d = {...item}; if (!d.id) d.id = ref.id;
-            batch.set(ref, d);
+            batch.set(ref, _almSello(this._col, d));
+            nuevos.push([ref.id, d]);
           });
           await batch.commit();
+          nuevos.forEach(([id, d]) => _almReflejar(this._col, id, d));
         } else {
           const item = this._insertData;
           const ref = item.id ? _db.collection(this._col).doc(String(item.id)) : _db.collection(this._col).doc();
           const d = {...item}; if (!d.id) d.id = ref.id;
-          await ref.set(d);
+          await ref.set(_almSello(this._col, d));
+          _almReflejar(this._col, ref.id, d);
         }
         return { data: null, error: null };
       }
@@ -3911,22 +3913,281 @@ class _SbQuery {
   }
 }
 
+/* ============================================================
+   ALMACÉN LOCAL — reduce las lecturas de Firestore
+   ------------------------------------------------------------
+   Firestore cobra una lectura por documento descargado. En vez de
+   bajar la colección completa en cada pantalla, se guarda una copia
+   en este navegador (IndexedDB) y luego solo se pide:
+     1) lo que cambió desde la última vez (campos `modificado` y
+        `mod_hora`, que se agregan al guardar), y
+     2) cuántos documentos hay (count: 1 lectura por cada 1000),
+        para detectar borrados o altas hechas sin ese campo.
+   Si el conteo no coincide, o la copia tiene más de 24 h, se vuelve
+   a descargar todo. Al cerrar sesión la copia se borra.
+   ============================================================ */
+const ALM_COLS         = ['cotizaciones', 'clientes', 'referencias'];
+const ALM_FRESCO_MS    = 60 * 1000;            // dentro de este lapso no se consulta la red
+const ALM_COMPLETA_MS  = 24 * 60 * 60 * 1000;  // vida máxima de una copia
+const ALM_ESPERA_MS    = 12 * 1000;            // si la red no responde y hay copia, se usa la copia
+const ALM_REST_BASE    = 'https://firestore.googleapis.com/v1';
+
+const _alm = {
+  mem: {},       // col → { docs:Map, cursor, completaMs, revisadaMs }
+  enCurso: {},   // col → promesa de sincronización (evita consultas repetidas)
+  timers: {},
+  aviso: false,
+  sesion: 0      // cambia al cerrar sesión; descarta respuestas de la sesión anterior
+};
+
+/* ── IndexedDB mínimo. Si no está disponible, la app sigue solo con memoria ── */
+function _almBD() {
+  return new Promise((ok, mal) => {
+    const r = indexedDB.open('telequoter-cache', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('colecciones');
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => mal(r.error);
+  });
+}
+async function _almDisco(modo, fn) {
+  try {
+    const bd = await _almBD();
+    try {
+      return await new Promise((ok, mal) => {
+        const tx = bd.transaction('colecciones', modo);
+        const pet = fn(tx.objectStore('colecciones'));
+        tx.oncomplete = () => ok(pet.result);
+        tx.onerror = tx.onabort = () => mal(tx.error);
+      });
+    } finally { bd.close(); }
+  } catch(e) { console.warn('[TQ] caché en disco no disponible:', e?.message); return undefined; }
+}
+// La copia depende del usuario y del rol: un vendedor solo guarda sus cotizaciones
+const _almClave = col => `${currentUser.uid}|${currentRole}|${col}`;
+
+function _almGuardarDisco(col) {
+  clearTimeout(_alm.timers[col]);
+  _alm.timers[col] = setTimeout(() => {
+    const c = _alm.mem[col];
+    if (!c || !currentUser) return;
+    _almDisco('readwrite', s => s.put({ docs:[...c.docs.values()], cursor:c.cursor, completaMs:c.completaMs, revisadaMs:c.revisadaMs }, _almClave(col)));
+  }, 300);
+}
+
+async function almacenLimpiar() {
+  _alm.sesion++;
+  Object.values(_alm.timers).forEach(clearTimeout);
+  _alm.mem = {}; _alm.enCurso = {}; _alm.timers = {}; _alm.aviso = false;
+  _consecPiso = null;
+  await _almDisco('readwrite', s => s.clear());
+}
+
+const _almSoloMias = col => col === 'cotizaciones' && currentRole !== 'admin';
+const _almHora = ms => Math.floor(ms / 3600000);
+const _almMs = m => (m && typeof m.toMillis === 'function') ? m.toMillis() : 0;
+
+function _almPoner(c, d) {
+  const datos = { id: d.id, ...d.data() };
+  c.cursor = Math.max(c.cursor, _almMs(datos.modificado));
+  delete datos.modificado; delete datos.mod_hora;
+  c.docs.set(d.id, datos);
+}
+
+async function _almDescargarTodo(col) {
+  let q = _db.collection(col);
+  if (_almSoloMias(col)) q = q.where('uid', '==', currentUser.uid);
+  const snap = await q.get();
+  // Sin conexión, Firestore puede responder "vacío" desde su memoria: no es un dato real
+  if (snap.metadata.fromCache) throw new Error('Sin conexión con Firebase');
+  const c = { docs: new Map(), cursor: 0, completaMs: Date.now(), revisadaMs: Date.now() };
+  snap.docs.forEach(d => _almPoner(c, d));
+  return c;
+}
+
+async function _almDescargarCambios(col, c) {
+  let q = _db.collection(col);
+  if (_almSoloMias(col)) {
+    // El vendedor siempre filtra por su uid (puede que las reglas no le permitan más).
+    // uid + rango de fechas pediría un índice compuesto; uid + lista de horas no.
+    // Se incluye una hora de margen a cada lado por relojes desajustados.
+    const horas = [];
+    for (let h = _almHora(c.revisadaMs) - 1; h <= _almHora(Date.now()) + 1; h++) horas.push(h);
+    q = q.where('uid', '==', currentUser.uid).where('mod_hora', 'in', horas);
+  } else {
+    q = q.where('modificado', '>', firebase.firestore.Timestamp.fromMillis(c.cursor));
+  }
+  const snap = await q.get();
+  if (snap.metadata.fromCache) throw new Error('Sin conexión con Firebase');
+  snap.docs.forEach(d => _almPoner(c, d));
+}
+
+/* Cuenta documentos en el servidor. El SDK "compat" no trae count(), por eso va por REST.
+   Usa la sesión del usuario, así que respeta las mismas reglas de seguridad. */
+async function _almContar(col) {
+  const token = await _auth.currentUser.getIdToken();
+  const consulta = { from: [{ collectionId: col }] };
+  if (_almSoloMias(col)) consulta.where = { fieldFilter: { field:{fieldPath:'uid'}, op:'EQUAL', value:{stringValue:currentUser.uid} } };
+  const r = await fetch(`${ALM_REST_BASE}/projects/${firebaseConfig.projectId}/databases/(default)/documents:runAggregationQuery`, {
+    method: 'POST',
+    headers: { 'Authorization': 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ structuredAggregationQuery: { structuredQuery: consulta, aggregations: [{ alias:'n', count:{} }] } })
+  });
+  if (!r.ok) throw new Error('count HTTP ' + r.status);
+  const n = parseInt((await r.json())[0]?.result?.aggregateFields?.n?.integerValue, 10);
+  if (Number.isNaN(n)) throw new Error('count sin resultado');
+  return n;
+}
+
+async function _almSincronizar(col) {
+  const sesion = _alm.sesion;
+  let c = _alm.mem[col];
+  if (!c) {
+    const g = await _almDisco('readonly', s => s.get(_almClave(col)));
+    if (g) c = { docs: new Map(g.docs.map(d => [d.id, d])), cursor: g.cursor, completaMs: g.completaMs, revisadaMs: g.revisadaMs };
+  }
+  const inicio = Date.now();
+  let completa = !c || Date.now() - c.completaMs > ALM_COMPLETA_MS;
+  if (!completa) {
+    try {
+      await _almDescargarCambios(col, c);
+      // Se compara contra el tamaño leído al responder el conteo, por si hubo cambios propios entretanto
+      const n = await _almContar(col);
+      completa = n !== c.docs.size;
+    } catch(e) {
+      // Permiso denegado para la consulta parcial: se vuelve a la descarga completa de siempre
+      if (e.code === 'permission-denied' || /HTTP 403/.test(e.message)) completa = true;
+      else throw Object.assign(e, { copia: c });
+    }
+  }
+  if (completa) {
+    const previa = c;
+    try { c = await _almDescargarTodo(col); }
+    catch(e) { throw Object.assign(e, { copia: previa }); }
+  }
+  if (sesion !== _alm.sesion) throw new Error('La sesión cambió');
+  c.revisadaMs = inicio;
+  _alm.mem[col] = c;
+  _almGuardarDisco(col);
+  return c;
+}
+
+/* Devuelve los documentos de una colección. `frescoMs: 0` obliga a consultar cambios. */
+async function almacenObtener(col, { frescoMs = ALM_FRESCO_MS } = {}) {
+  let c = _alm.mem[col];
+  if (!c || Date.now() - c.revisadaMs >= frescoMs) {
+    if (!_alm.enCurso[col]) {
+      const p = _almSincronizar(col);
+      _alm.enCurso[col] = p;
+      const fin = () => { if (_alm.enCurso[col] === p) delete _alm.enCurso[col]; };
+      p.then(fin, fin);
+    }
+    try {
+      const espera = c ? new Promise((_, mal) => setTimeout(() => mal(new Error('Firebase no responde')), ALM_ESPERA_MS)) : null;
+      c = await (espera ? Promise.race([_alm.enCurso[col], espera]) : _alm.enCurso[col]);
+      _alm.aviso = false;
+    } catch(e) {
+      // Cuota agotada o sin red: seguir trabajando con la copia guardada, avisando
+      const copia = e.copia || _alm.mem[col];
+      if (!copia) throw e;
+      if (!_alm.mem[col]) _alm.mem[col] = copia;
+      console.warn('[TQ]', col, 'desde la copia local:', e.message);
+      if (!_alm.aviso) { _alm.aviso = true; toast('⚠️ Firebase no responde. Mostrando los últimos datos guardados en este equipo.', 'err'); }
+      c = copia;
+    }
+  }
+  return [...c.docs.values()].map(d => ({ ...d }));
+}
+
+/* Refleja en la copia un cambio que este usuario acaba de guardar (0 lecturas) */
+function _almReflejar(col, id, datos, { parcial = false } = {}) {
+  const c = _alm.mem[col];
+  if (!c) return;
+  if (datos === null) c.docs.delete(id);
+  else if (!parcial) c.docs.set(id, { id, ...datos });
+  else if (c.docs.has(id)) c.docs.set(id, { ...c.docs.get(id), ...datos });
+  _almGuardarDisco(col);
+}
+
+/* Agrega la marca que permite a los demás equipos pedir solo los cambios */
+const _almSello = (col, datos) => ALM_COLS.includes(col)
+  ? { ...datos, modificado: firebase.firestore.FieldValue.serverTimestamp(), mod_hora: _almHora(Date.now()) }
+  : datos;
+
+const _porTexto = campo => (a, b) => (a[campo] < b[campo] ? -1 : a[campo] > b[campo] ? 1 : 0);
+// Igual que orderBy('empresa'): omite los registros que no tienen ese campo
+async function clientesOrdenados(opts) {
+  return (await almacenObtener('clientes', opts)).filter(c => c.empresa !== undefined).sort(_porTexto('empresa'));
+}
+
+/* Botón "Actualizar": vuelve a descargar todo, útil tras editar datos en Firebase Console */
+async function actualizarDatos(btn) {
+  if (!currentUser) return;
+  btn.disabled = true;
+  try {
+    ALM_COLS.forEach(col => { if (_alm.mem[col]) { _alm.mem[col].completaMs = 0; _alm.mem[col].revisadaMs = 0; } });
+    window._todasCots = null; // el buscador la vuelve a armar desde la copia
+    await Promise.all([cargarHome(), cargarClientesParaCotizar(), cargarRefsParaCotizar()]);
+    if (!_alm.aviso) toast('✓ Datos actualizados','ok');
+  } catch(e) { toast('Error al actualizar: ' + e.message, 'err'); }
+  finally { btn.disabled = false; }
+}
+
+/* ── Consecutivo ── */
+const _consecNum = c => { const m = String(c.consec || '').match(/(\d+)$/); return m ? parseInt(m[1], 10) : 0; };
+const _consecMax = lista => lista.reduce((m, c) => Math.max(m, _consecNum(c)), 0);
+let _consecPiso = null; // vendedor: { max, ms } de la última revisión completa
+
+async function consecutivoMaximo() {
+  // Admin: la copia local ya tiene todas las cotizaciones
+  if (currentRole === 'admin') return _consecMax(await almacenObtener('cotizaciones', { frescoMs: 0 }));
+
+  // Vendedor: el número es global pero su copia solo tiene lo suyo. Una revisión completa
+  // al día fija el piso; después bastan las últimas creadas y la de número más alto (≤ 6 lecturas).
+  const col = _db.collection('cotizaciones');
+  if (!_consecPiso) _consecPiso = await _almDisco('readonly', s => s.get(_almClave('consecutivo'))) || null;
+  if (!_consecPiso || Date.now() - _consecPiso.ms > ALM_COMPLETA_MS) {
+    const snap = await col.get();
+    if (snap.metadata.fromCache) throw new Error('Sin conexión con Firebase');
+    _consecPiso = { max: _consecMax(snap.docs.map(d => d.data())), ms: Date.now() };
+  } else {
+    const [ultimas, mayor] = await Promise.all([
+      col.orderBy('creado_ms', 'desc').limit(5).get(),
+      col.orderBy('consec', 'desc').limit(1).get()
+    ]);
+    if (ultimas.metadata.fromCache || mayor.metadata.fromCache) throw new Error('Sin conexión con Firebase');
+    _consecPiso.max = Math.max(_consecPiso.max, _consecMax([...ultimas.docs, ...mayor.docs].map(d => d.data())));
+  }
+  const piso = { ..._consecPiso };
+  _almDisco('readwrite', s => s.put(piso, _almClave('consecutivo')));
+  return piso.max;
+}
+
 let currentUser = null;
 let currentRole  = 'vendedor';
 let histData     = [];
 
 /* ── Lee el rol: primero token, luego tabla como respaldo ── */
+let _perfilExiste = null; // null = no se pudo comprobar
 async function leerRol(user) {
+  _perfilExiste = null;
   // Firebase: leer rol directamente desde Firestore (fuente de verdad)
   try {
     const uid = user.uid || user.id;
     const doc = await _db.collection('usuarios').doc(uid).get();
+    _perfilExiste = doc.exists;
     if (doc.exists) {
       const rolTabla = (doc.data().rol || '').trim().toLowerCase();
       console.log('[TQ] rol desde Firestore:', rolTabla);
-      return rolTabla === 'admin' ? 'admin' : 'vendedor';
+      const rol = rolTabla === 'admin' ? 'admin' : 'vendedor';
+      try { localStorage.setItem('tq-rol-' + uid, rol); } catch(e) {}
+      return rol;
     }
-  } catch(e) { console.warn('[TQ] leerRol error:', e.message); }
+  } catch(e) {
+    console.warn('[TQ] leerRol error:', e.message);
+    // Sin red o sin cuota: usar el último rol confirmado para poder abrir la copia local.
+    // Solo afecta lo que se muestra; los permisos reales los aplican las reglas de Firestore.
+    try { if (localStorage.getItem('tq-rol-' + (user.uid || user.id)) === 'admin') return 'admin'; } catch(e2) {}
+  }
   return 'vendedor';
 }
 
@@ -3961,6 +4222,7 @@ function aplicarUISegunRol() {
 /* ── Pantalla de login ── */
 function mostrarLogin() {
   currentUser = null; currentRole = 'vendedor';
+  almacenLimpiar(); dashUsuarios = {}; // no dejar datos de la sesión anterior en este equipo
   document.getElementById('login-screen').style.display      = 'flex';
   document.getElementById('crm-home').style.display          = 'none';
   document.getElementById('cotizador-container').style.display = 'none';
@@ -3989,8 +4251,9 @@ async function iniciarSesionApp(user) {
   // Asegurar perfil en Firestore
   try {
     const docRef = _db.collection('usuarios').doc(uid);
-    const snap = await docRef.get();
-    if (!snap.exists) {
+    // leerRol ya leyó este documento; solo se vuelve a leer si aquello falló
+    const existe = _perfilExiste ?? (await docRef.get()).exists;
+    if (!existe) {
       await docRef.set({
         id: uid, email: user.email,
         nombre: user.displayName || (user.email||'').split('@')[0],
@@ -3998,7 +4261,7 @@ async function iniciarSesionApp(user) {
       });
     }
   } catch(e) { console.warn('[TQ] perfil:', e.message); }
-  cargarRefsParaCotizar();
+  // El catálogo se carga al abrir el cotizador, no al entrar
   cargarClientesParaCotizar();
   setTimeout(sincronizarConsecutivo, 1500);
   mostrarCRM();
@@ -4057,7 +4320,7 @@ async function recargarRol() {
   if (!currentUser) { alert('Sin sesión'); return; }
   try {
     const user = _auth.currentUser;
-    if (user) { currentRole = await leerRol(user); currentUser = {...user, uid: user.uid}; aplicarUISegunRol(); alert('Rol: ' + currentRole); }
+    if (user) { const rolAntes = currentRole; currentRole = await leerRol(user); if (currentRole !== rolAntes) await almacenLimpiar(); currentUser = {...user, uid: user.uid}; aplicarUISegunRol(); alert('Rol: ' + currentRole); }
   } catch(e) { alert('Error: ' + e.message); }
 }
 
@@ -4178,9 +4441,7 @@ async function cargarHist() {
   lista.innerHTML = '<div class="hist-empty">Cargando...</div>';
   try {
     // FIX: eliminada variable 'snap' que se declaraba pero nunca se usaba
-    const _qH = currentRole === 'admin' ? await _sb.from('cotizaciones').select('*').limit(200) : await _sb.from('cotizaciones').select('*').eq('uid', currentUser.uid).limit(100);
-    if (_qH.error) throw _qH.error;
-    histData = (_qH.data||[]).map(d => ({...d, fechaMs: d.creado_ms, fechaStr: d.fecha_str})).sort((a,b) => (b.creado_ms||0) - (a.creado_ms||0));
+    histData = (await almacenObtener('cotizaciones')).map(d => ({...d, fechaMs: d.creado_ms, fechaStr: d.fecha_str})).sort((a,b) => (b.creado_ms||0) - (a.creado_ms||0));
     renderHist(histData);
   } catch(e) {
     lista.innerHTML = `<div class="hist-empty">Error cargando historial:<br><small>${e.message}</small></div>`;
@@ -4324,7 +4585,7 @@ function cerrarAdmin() {
 
 async function cargarRefs() {
   try {
-    const { data: _refs } = await _sb.from('referencias').select('*');
+    const _refs = await almacenObtener('referencias');
     // FIX: ordenar en JS para evitar necesitar índice compuesto en Firestore
     todasRefs = (_refs||[]).map(r => ({...r, desc: r.descripcion||r.desc||''}))
       .sort((a,b) => (a.categoria||'').localeCompare(b.categoria||'') || (a.ref||'').localeCompare(b.ref||''));
@@ -4537,9 +4798,10 @@ async function descargarPlantilla() {
 let refsDB = {};
 async function cargarRefsParaCotizar() {
   try {
-    const { data: _ar } = await _sb.from('referencias').select('*');
-    (_ar||[]).forEach(r => { refsDB[r.ref] = {...r, desc: r.descripcion}; });
-  } catch(e) {}
+    const _ar = await almacenObtener('referencias');
+    refsDB = {};
+    _ar.forEach(r => { refsDB[r.ref] = {...r, desc: r.descripcion||r.desc||''}; });
+  } catch(e) { console.warn('[TQ] catálogo:', e.message); }
 }
 
 /* ============================================================
@@ -4555,6 +4817,7 @@ async function cargarUsuarios() {
     const { data: _us } = await _sb.from('usuarios').select('*');
     // FIX: ordenar en JS para evitar índice en Firestore
     const usuarios = (_us||[]).sort((a,b) => (a.nombre||'').localeCompare(b.nombre||''));
+    if (_us) dashUsuarios = Object.fromEntries(_us.map(u => [u.id, u]));
     renderUsuarios(usuarios);
   } catch(e) {
     lista.innerHTML = `<div class="usr-empty">Error cargando usuarios: ${e.message}</div>`;
@@ -4701,7 +4964,7 @@ async function cargarDash() {
 
   try {
     // Load user names for admin
-    if (currentRole === 'admin') {
+    if (currentRole === 'admin' && Object.keys(dashUsuarios).length === 0) {
       try {
         const { data: _du } = await _sb.from('usuarios').select('*');
         dashUsuarios = {};
@@ -4710,8 +4973,7 @@ async function cargarDash() {
     }
 
     // Load cotizaciones — NO orderBy (avoids index requirement)
-    const _qD = currentRole === 'admin' ? await _sb.from('cotizaciones').select('*') : await _sb.from('cotizaciones').select('*').eq('uid', currentUser.uid);
-    dashData = (_qD.data||[]).map(d => ({...d, fechaMs: d.creado_ms, fechaStr: d.fecha_str})).sort((a,b) => (b.creado_ms||0)-(a.creado_ms||0));
+    dashData = (await almacenObtener('cotizaciones')).map(d => ({...d, fechaMs: d.creado_ms, fechaStr: d.fecha_str})).sort((a,b) => (b.creado_ms||0)-(a.creado_ms||0));
 
     dashFiltroUid = '';
     renderFiltroVendedor();
@@ -4876,8 +5138,7 @@ async function cargarClientes() {
   const lista = document.getElementById('cli-list');
   lista.innerHTML = '<div class="usr-empty">Cargando...</div>';
   try {
-    const { data: _cl } = await _sb.from('clientes').select('*').order('empresa');
-    todosClientes = _cl || [];
+    todosClientes = await clientesOrdenados();
     document.getElementById('cli-count').textContent = todosClientes.length + ' clientes';
     filtrarClientes();
   } catch(e) {
@@ -5018,9 +5279,8 @@ let clientesCotCache = [];
 
 async function cargarClientesParaCotizar() {
   try {
-    const { data: _cc } = await _sb.from('clientes').select('*').order('empresa');
-    clientesCotCache = _cc || [];
-  } catch(e) {}
+    clientesCotCache = await clientesOrdenados();
+  } catch(e) { console.warn('[TQ] clientes:', e.message); }
 }
 
 function buscarClienteCot(q) {
@@ -5186,6 +5446,7 @@ function mostrarCRM() {
 }
 
 function crmIrCotizador() {
+  cargarRefsParaCotizar();
   document.getElementById('crm-home').style.display = 'none';
   document.getElementById('cotizador-container').style.display = 'block';
   // Activar tab cotizador
@@ -5195,6 +5456,7 @@ function crmIrCotizador() {
 }
 
 function mostrarCotizador() {
+  cargarRefsParaCotizar();
   document.getElementById('crm-home').style.display = 'none';
   document.getElementById('cotizador-container').style.display = 'block';
 }
@@ -5208,13 +5470,12 @@ async function crmCargar() {
   try {
     // FIX: eliminada variable 'snap' que se declaraba pero nunca se usaba
     // Sin orderBy para evitar error de índice — ordenamos en JS
-    const _qC = currentRole === 'admin' ? await _sb.from('cotizaciones').select('*').limit(500) : await _sb.from('cotizaciones').select('*').eq('uid', currentUser.uid).limit(500);
-    if (_qC.error) throw _qC.error;
+    const _cotsCRM = await almacenObtener('cotizaciones');
 
     const todasCots = [];
     const mapaClientes = {};
 
-    (_qC.data||[]).forEach(doc => {
+    _cotsCRM.forEach(doc => {
       const d = { ...doc, fechaMs: doc.creado_ms, fechaStr: doc.fecha_str, creadoMs: doc.creado_ms };
       todasCots.push(d);
       const key = (d.cliente || 'Sin nombre').trim();
@@ -5231,8 +5492,7 @@ async function crmCargar() {
 
     // Enriquecer con colección clientes
     try {
-      const { data: _ce } = await _sb.from('clientes').select('*');
-      (_ce||[]).forEach(doc => {
+      (await almacenObtener('clientes')).forEach(doc => {
         const d = doc;
         const key = (d.nombre||'').trim();
         if (key && mapaClientes[key]) {
@@ -5518,10 +5778,7 @@ async function crmBuscarGlobal() {
     res.style.display = 'block';
     res.innerHTML = '<div class="srch-item" style="color:var(--text3);cursor:default">🔍 Buscando...</div>';
     try {
-      const _q = currentRole === 'admin'
-        ? await _sb.from('cotizaciones').select('*').limit(500)
-        : await _sb.from('cotizaciones').select('*').eq('uid', currentUser.uid).limit(500);
-      window._todasCots = (_q.data||[]).map(d => ({...d, fechaMs: d.creado_ms, fechaStr: d.fecha_str}));
+      window._todasCots = (await almacenObtener('cotizaciones')).map(d => ({...d, fechaMs: d.creado_ms, fechaStr: d.fecha_str}));
     } catch(e) { console.warn('Error cargando cots para búsqueda:', e); }
   }
 
@@ -5921,6 +6178,7 @@ function irVista(vista) {
   } else if (vista === 'cot') {
     if (crm) crm.style.display = 'none';
     if (cot) cot.style.display = 'block';
+    cargarRefsParaCotizar();
   } else if (vista === 'hist') {
     if (crm) crm.style.display = 'block';
     if (cot) cot.style.display = 'none';
@@ -5943,10 +6201,7 @@ function irVista(vista) {
 
 async function cargarHome() {
   try {
-    const snap = currentRole === 'admin'
-      ? await _db.collection('cotizaciones').get()
-      : await _db.collection('cotizaciones').where('uid','==',currentUser.uid).get();
-    const cots = snap.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(b.creado_ms||0)-(a.creado_ms||0));
+    const cots = (await almacenObtener('cotizaciones')).sort((a,b)=>(b.creado_ms||0)-(a.creado_ms||0));
 
     // KPIs del mes
     const ahora = new Date(); const mes = ahora.getMonth(); const anio = ahora.getFullYear();
@@ -6003,10 +6258,8 @@ async function cargarHome() {
   } catch(e) { console.warn('Home cots:', e.message); }
 
   try {
-    const snapCli = currentRole === 'admin'
-      ? await _db.collection('clientes').get()
-      : await _db.collection('clientes').where('uid','==',currentUser.uid).get();
-    const clis = snapCli.docs.map(d=>({id:d.id,...d.data()})).sort((a,b)=>(b.creado_ms||0)-(a.creado_ms||0));
+    const clis = (await almacenObtener('clientes'))
+      .filter(c => currentRole === 'admin' || c.uid === currentUser.uid).sort((a,b)=>(b.creado_ms||0)-(a.creado_ms||0));
     document.getElementById('kpi-cli').textContent = clis.length;
     const cliEl = document.getElementById('home-cli-recientes');
     cliEl.innerHTML = clis.slice(0,8).length ? clis.slice(0,8).map(c=>`
