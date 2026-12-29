@@ -1,0 +1,55 @@
+/* Estado compartido de la sesión y datos en memoria */
+import * as D from './datos.js';
+import { cargarPrecios } from './catalogo.js';
+
+export const S = {
+  user: null,          // usuario de Firebase Auth
+  perfil: null,        // documento usuarios/{uid}
+  get esAdmin() { return this.perfil?.rol === 'admin'; },
+  get nombre() { return this.perfil?.nombre || this.user?.displayName || (this.user?.email || '').split('@')[0]; },
+  cotizaciones: null,
+  clientes: null,
+  refs: null,
+  usuarios: null,
+  empresa: null,
+  borrador: null       // cotización en edición en el cotizador
+};
+
+export async function cotizaciones(forzar = false) {
+  if (!S.cotizaciones || forzar) S.cotizaciones = await D.listarCotizaciones({ uid: S.user.uid, todas: S.esAdmin });
+  return S.cotizaciones;
+}
+export async function clientes(forzar = false) {
+  if (!S.clientes || forzar) S.clientes = await D.listarClientes();
+  return S.clientes;
+}
+export async function refs(forzar = false) {
+  if (!S.refs || forzar) { S.refs = await D.listarReferencias(); cargarPrecios(S.refs); }
+  return S.refs;
+}
+export async function empresa(forzar = false) {
+  if (!S.empresa || forzar) S.empresa = (await D.leerEmpresa().catch(() => null)) || {};
+  return S.empresa;
+}
+/** Mapa uid → nombre (solo administradores pueden leer todos los perfiles). */
+export async function usuarios(forzar = false) {
+  if (!S.esAdmin) return [];
+  if (!S.usuarios || forzar) S.usuarios = await D.listarUsuarios();
+  return S.usuarios;
+}
+export function nombreUsuario(uid, cot) {
+  const u = S.usuarios?.find(x => x.id === uid);
+  return u?.nombre || u?.email || cot?.vendedor || cot?.email || '—';
+}
+
+export const ESTADOS = {
+  borrador:       { l: 'Sin enviar',     c: '' },
+  enviada:        { l: 'Enviada',        c: 'blue' },
+  en_negociacion: { l: 'En negociación', c: 'amber' },
+  ganada:         { l: 'Ganada',         c: 'green' },
+  perdida:        { l: 'Perdida',        c: 'red' },
+  aplazada:       { l: 'Aplazada',       c: 'violet' },
+  sin_respuesta:  { l: 'Sin respuesta',  c: '' }
+};
+export const estadoDe = c => ESTADOS[c?.estado] ? c.estado : 'borrador';
+export const TIPOS = { cable: 'Cableado', fibra: 'Fibra óptica', cctv: 'CCTV' };

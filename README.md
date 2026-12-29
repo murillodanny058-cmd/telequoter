@@ -1,2 +1,44 @@
-# telequoter
-PRACTICA 
+# TeleQuoter v2
+
+Cotizador y CRM para soluciones de telecomunicaciones: cableado estructurado (Panduit), fibra óptica, CCTV (Hikvision) y equipos activos (Ruijie).
+
+Aplicación web estática (HTML, CSS y JavaScript sin compilación) con Firebase Authentication y Cloud Firestore. Se publica en GitHub Pages.
+
+## Estructura
+
+```
+index.html            Página única: carga estilos, jsPDF y js/app.js
+css/app.css           Sistema visual (modo claro/oscuro, responsive)
+js/app.js             Arranque, login, navegación por secciones (#/inicio, #/cotizar…)
+js/datos.js           Toda la comunicación con Firebase
+js/estado.js          Sesión y datos en memoria
+js/catalogo.js        Catálogo base de productos y precios
+js/calculos.js        Motor de cálculo, validación técnica y sugerencias (funciones puras)
+js/pdf.js             PDF de la cotización
+js/util.js            Utilidades: escapado HTML, formato COP, diálogos, avisos, iconos
+js/vistas/*.js        Pantallas: inicio, cotizador, historial, clientes, admin
+firestore.rules       Reglas de seguridad de Firestore
+```
+
+## Puesta en marcha
+
+1. **Publicar las reglas de seguridad.** En Firebase Console → Firestore Database → Reglas, pega el contenido de `firestore.rules` y publica. Sin este paso los roles solo existen en la interfaz.
+2. **Verificar el perfil del administrador.** En la colección `usuarios`, el documento con tu UID debe tener `rol: "admin"`. Los usuarios sin documento en `usuarios` ya no pueden entrar.
+3. **Entrar una vez como administrador.** La primera vez se crea el contador global de cotizaciones (`config/consecutivo`), partiendo del número más alto ya usado.
+4. En **Administración → Empresa y numeración**, completa los datos de la empresa (aparecen en el PDF) y las condiciones comerciales por defecto.
+
+Los datos existentes (`cotizaciones`, `clientes`, `referencias`, `usuarios`) son compatibles con esta versión.
+
+## Precios
+
+Los cálculos usan el catálogo base de `js/catalogo.js`. Si el administrador guarda un precio para una referencia en **Administración → Catálogo de precios** (a mano o importando Excel/CSV), ese precio reemplaza al base automáticamente en las cotizaciones nuevas. Puedes exportar el catálogo, editar los precios en Excel y volver a importarlo: las referencias existentes se actualizan, no se duplican.
+
+## Probar localmente
+
+Los módulos de JavaScript no funcionan abriendo el archivo directamente. Usa un servidor local:
+
+```
+python3 -m http.server 8000
+```
+
+y abre http://localhost:8000.

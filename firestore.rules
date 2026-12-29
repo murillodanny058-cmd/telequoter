@@ -1,0 +1,68 @@
+rules_version = '2';
+
+// Reglas de seguridad de TeleQuoter.
+// Publicar en: Firebase Console → Firestore Database → Reglas (o con `firebase deploy --only firestore:rules`).
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function perfil() {
+      return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
+    }
+    function tienePerfil() {
+      return request.auth != null
+        && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+    }
+    // Usuario con perfil y no desactivado
+    function activo() {
+      return tienePerfil() && perfil().get('activo', true) == true;
+    }
+    function esAdmin() {
+      return activo() && perfil().get('rol', '') == 'admin';
+    }
+
+    // ---------- Perfiles de usuario ----------
+    match /usuarios/{uid} {
+      allow read: if request.auth != null && (request.auth.uid == uid || esAdmin());
+      // Solo un administrador crea, cambia rol/estado o elimina perfiles
+      allow create, update, delete: if esAdmin();
+    }
+
+    // ---------- Cotizaciones ----------
+    match /cotizaciones/{id} {
+      // El vendedor ve las suyas; el administrador, todas
+      allow read: if activo() && (resource.data.uid == request.auth.uid || esAdmin());
+      allow create: if activo() && request.resource.data.uid == request.auth.uid;
+      // No se puede cambiar el dueño ni el número de una cotización existente
+      allow update: if activo()
+        && (resource.data.uid == request.auth.uid || esAdmin())
+        && request.resource.data.uid == resource.data.uid
+        && request.resource.data.get('consec', '') == resource.data.get('consec', '');
+      allow delete: if activo() && (resource.data.uid == request.auth.uid || esAdmin());
+    }
+
+    // ---------- Clientes (directorio compartido) ----------
+    match /clientes/{id} {
+      allow read, create, update: if activo();
+      allow delete: if esAdmin() || (activo() && resource.data.get('creadoPor', '') == request.auth.uid);
+    }
+
+    // ---------- Catálogo de precios ----------
+    match /referencias/{id} {
+      allow read: if activo();
+      allow write: if esAdmin();
+    }
+
+    // ---------- Configuración ----------
+    match /config/empresa {
+      allow read: if activo();
+      allow write: if esAdmin();
+    }
+    match /config/consecutivo {
+      allow read: if activo();
+      allow create: if activo() && request.resource.data.ultimo is int;
+      // Un vendedor solo puede avanzar el contador de a 1 (al guardar una cotización)
+      allow update: if esAdmin()
+        || (activo() && request.resource.data.ultimo == resource.data.ultimo + 1);
+    }
+  }
+}
