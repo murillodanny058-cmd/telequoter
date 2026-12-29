@@ -1,68 +1,143 @@
 rules_version = '2';
 
-// Reglas de seguridad de TeleQuoter.
-// Publicar en: Firebase Console → Firestore Database → Reglas (o con `firebase deploy --only firestore:rules`).
+// Reglas de seguridad de TeleQuoter para administrador y vendedor.
+// El rol está en usuarios/{uid}.rol ("admin" o "vendedor"); activo: false quita el acceso.
 service cloud.firestore {
   match /databases/{database}/documents {
 
     function perfil() {
       return get(/databases/$(database)/documents/usuarios/$(request.auth.uid)).data;
     }
-    function tienePerfil() {
+    // Tiene sesión, un perfil creado por el administrador, un rol válido y no está desactivado.
+    function tieneRol(roles) {
       return request.auth != null
-        && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+        && exists(/databases/$(database)/documents/usuarios/$(request.auth.uid))
+        && perfil().get('activo', true) == true
+        && perfil().get('rol', '') in roles;
     }
-    // Usuario con perfil y no desactivado
-    function activo() {
-      return tienePerfil() && perfil().get('activo', true) == true;
-    }
-    function esAdmin() {
-      return activo() && perfil().get('rol', '') == 'admin';
+    function esAdmin()  { return tieneRol(['admin']); }
+    function esEquipo() { return tieneRol(['admin', 'vendedor']); }
+
+    // El valor de un campo no cambia al editar (también sirve si el campo no existe).
+    function igual(campo) {
+      return request.resource.data.get(campo, null) == resource.data.get(campo, null);
     }
 
-    // ---------- Perfiles de usuario ----------
+    // USUARIOS: cada quien lee su perfil. Solo el admin ve la lista y la cambia.
+    // El admin no puede quitarse el rol, desactivarse ni borrarse.
     match /usuarios/{uid} {
-      allow read: if request.auth != null && (request.auth.uid == uid || esAdmin());
-      // Solo un administrador crea, cambia rol/estado o elimina perfiles
-      allow create, update, delete: if esAdmin();
-    }
-
-    // ---------- Cotizaciones ----------
-    match /cotizaciones/{id} {
-      // El vendedor ve las suyas; el administrador, todas
-      allow read: if activo() && (resource.data.uid == request.auth.uid || esAdmin());
-      allow create: if activo() && request.resource.data.uid == request.auth.uid;
-      // No se puede cambiar el dueño ni el número de una cotización existente
-      allow update: if activo()
-        && (resource.data.uid == request.auth.uid || esAdmin())
-        && request.resource.data.uid == resource.data.uid
-        && request.resource.data.get('consec', '') == resource.data.get('consec', '');
-      allow delete: if activo() && (resource.data.uid == request.auth.uid || esAdmin());
-    }
-
-    // ---------- Clientes (directorio compartido) ----------
-    match /clientes/{id} {
-      allow read, create, update: if activo();
-      allow delete: if esAdmin() || (activo() && resource.data.get('creadoPor', '') == request.auth.uid);
-    }
-
-    // ---------- Catálogo de precios ----------
-    match /referencias/{id} {
-      allow read: if activo();
-      allow write: if esAdmin();
-    }
-
-    // ---------- Configuración ----------
-    match /config/empresa {
-      allow read: if activo();
-      allow write: if esAdmin();
-    }
-    match /config/consecutivo {
-      allow read: if activo();
-      allow create: if activo() && request.resource.data.ultimo is int;
-      // Un vendedor solo puede avanzar el contador de a 1 (al guardar una cotización)
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow read: if esAdmin();
+      allow create: if esAdmin()
+        && request.resource.data.rol in ['admin', 'vendedor'];
       allow update: if esAdmin()
-        || (activo() && request.resource.data.ultimo == resource.data.ultimo + 1);
+        && request.resource.data.rol in ['admin', 'vendedor']
+        && (request.auth.uid != uid
+          || (request.resource.data.rol == 'admin'
+            && request.resource.data.get('activo', true) == true));
+      allow delete: if esAdmin() && request.auth.uid != uid;
     }
+
+    // COTIZACIONES: el vendedor solo maneja las suyas. El admin, todas.
+    // Al editar no cambian ni el dueño ni el número.
+    match /cotizaciones/{id} {
+      allow read: if esAdmin()
+        || (esEquipo() && resource.data.uid == request.auth.uid);
+      // Una cotización convertida en pedido no se borra.
+      allow delete: if (esAdmin()
+          || (esEquipo() && resource.data.uid == request.auth.uid))
+        && resource.data.get('pedidoId', null) == null;
+      allow create: if esEquipo()
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.get('pedidoId', null) == null;
+      allow update: if (esAdmin()
+          || (esEquipo() && resource.data.uid == request.auth.uid))
+        && igual('uid') && igual('consec')
+        && (sinTocarPedido() || seConvierte(id));
+
+      // Sin pedido se edita libremente. Con pedido solo cambian el estado y el seguimiento.
+      function sinTocarPedido() {
+        return igual('pedidoId') && igual('pedidoConsec')
+          && (resource.data.get('pedidoId', null) == null
+            || request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['estado', 'seguimientos', 'actualizado_ms']));
+      }
+      // Al convertir, el pedido se crea en la misma operación.
+      function seConvierte(id) {
+        return resource.data.get('pedidoId', null) == null
+          && request.resource.data.pedidoId == id
+          && !exists(/databases/$(database)/documents/pedidos/$(id))
+          && getAfter(/databases/$(database)/documents/pedidos/$(id)).data.consec == request.resource.data.pedidoConsec
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['pedidoId', 'pedidoConsec', 'estado', 'seguimientos', 'actualizado_ms']);
+      }
+    }
+
+    // PEDIDOS: nacen de una cotización y llevan su mismo id, dueño, materiales y total.
+    // El vendedor maneja los suyos; el admin, todos. No se borran: se cancelan.
+    match /pedidos/{id} {
+      function cotizacion() {
+        return get(/databases/$(database)/documents/cotizaciones/$(id)).data;
+      }
+      function estadoValido() {
+        return request.resource.data.estado in ['pendiente', 'en_proceso', 'entregado', 'cancelado'];
+      }
+      allow read: if esAdmin()
+        || (esEquipo() && resource.data.uid == request.auth.uid);
+      allow create: if (esAdmin()
+          || (esEquipo() && request.resource.data.uid == request.auth.uid))
+        && request.resource.data.cotizacionId == id
+        && request.resource.data.estado == 'pendiente'
+        && request.resource.data.get('uid', null) == cotizacion().get('uid', null)
+        && request.resource.data.get('items', null) == cotizacion().get('items', null)
+        && request.resource.data.get('total', null) == cotizacion().get('total', null)
+        && getAfter(/databases/$(database)/documents/cotizaciones/$(id)).data.get('pedidoId', null) == id;
+      allow update: if (esAdmin()
+          || (esEquipo() && resource.data.uid == request.auth.uid))
+        && estadoValido()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['estado', 'ordenCompra', 'entrega', 'notas', 'movimientos', 'actualizado_ms']);
+    }
+
+    // CLIENTES: directorio compartido. El vendedor crea y edita, y borra solo los que creó.
+    match /clientes/{id} {
+      allow read: if esEquipo();
+      allow create: if esAdmin()
+        || (esEquipo() && request.resource.data.creadoPor == request.auth.uid);
+      allow update: if esAdmin() || (esEquipo() && igual('creadoPor'));
+      allow delete: if esAdmin()
+        || (esEquipo() && resource.data.get('creadoPor', '') == request.auth.uid);
+    }
+
+    // REFERENCIAS (precios): el equipo las lee, solo el admin las cambia.
+    match /referencias/{id} {
+      allow read: if esEquipo();
+      allow write: if esAdmin();
+    }
+
+    // CONFIGURACIÓN: datos de la empresa y número de la última cotización.
+    match /config/empresa {
+      allow read: if esEquipo();
+      allow write: if esAdmin();
+    }
+    // Solo el admin crea el contador. El vendedor únicamente lo avanza de uno en uno.
+    match /config/consecutivo {
+      allow read: if esEquipo();
+      allow create: if esAdmin() && request.resource.data.ultimo is int;
+      allow update: if (esAdmin() && request.resource.data.ultimo is int)
+        || (esEquipo() && request.resource.data.ultimo == resource.data.ultimo + 1);
+      allow delete: if esAdmin();
+    }
+
+    // Número del último pedido: empieza en 1 y avanza de uno en uno.
+    match /config/consecutivoPedidos {
+      allow read: if esEquipo();
+      allow create: if esEquipo() && request.resource.data.ultimo == 1;
+      allow update: if (esAdmin() && request.resource.data.ultimo is int)
+        || (esEquipo() && request.resource.data.ultimo == resource.data.ultimo + 1);
+      allow delete: if esAdmin();
+    }
+
+    // Todo lo que no aparece arriba queda cerrado.
   }
 }

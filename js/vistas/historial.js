@@ -3,6 +3,7 @@ import * as D from '../datos.js';
 import { S, cotizaciones, usuarios, nombreUsuario, ESTADOS, estadoDe, TIPOS } from '../estado.js';
 import { generarPDF } from '../pdf.js';
 import { duplicar } from './cotizador.js';
+import { convertir } from './pedidos.js';
 import { $, $$, esc, html, raw, icono, cop, copCorto, fechaCorta, fechaHora, coincide, debounce, toast, confirmar, abrirDialogo, precioVenta } from '../util.js';
 
 let cont, filtros = { q: '', estado: '', tipo: '', vend: '' };
@@ -46,7 +47,7 @@ function lista() {
   const box = $('#h-lista', cont);
   if (!box || !S.cotizaciones) return;
   const l = S.cotizaciones.filter(c =>
-    coincide(filtros.q, c.consec, c.cliente, c.empresa, c.nit, c.titulo, c.vendedor) &&
+    coincide(filtros.q, c.consec, c.cliente, c.empresa, c.nit, c.titulo, c.vendedor, c.pedidoConsec) &&
     (!filtros.estado || estadoDe(c) === filtros.estado) &&
     (!filtros.tipo || (c.tipo || 'cable') === filtros.tipo) &&
     (!filtros.vend || c.uid === filtros.vend));
@@ -63,7 +64,7 @@ function lista() {
         <td class="mono" style="color:var(--brand);font-weight:600">${esc(c.consec || '—')}</td>
         <td style="max-width:320px"><div class="li-title">${esc(c.empresa || '—')}</div><div class="li-meta">${esc(c.cliente || c.titulo || '')}</div></td>
         <td class="hide-sm"><span class="chip">${esc(TIPOS[c.tipo] || 'Cableado')}</span></td>
-        <td><span class="chip ${e.c}"><span class="dot"></span>${esc(e.l)}</span></td>
+        <td><span class="chip ${e.c}"><span class="dot"></span>${esc(e.l)}</span>${c.pedidoId ? `<div class="li-meta mono" style="margin-top:3px">${esc(c.pedidoConsec)}</div>` : ''}</td>
         ${S.esAdmin ? `<td class="hide-sm muted">${esc(nombreUsuario(c.uid, c))}</td>` : ''}
         <td class="hide-sm muted" style="white-space:nowrap">${esc(fechaCorta(c.creado_ms))}</td>
         <td class="num" style="font-weight:600">${cop(c.total)}</td></tr>`;
@@ -91,6 +92,7 @@ export function abrirDetalle(id, tab = 'resumen') {
       ${t === 'resumen' ? html`
         <div class="stack">
           <div class="row"><span class="chip ${e.c}"><span class="dot"></span>${e.l}</span><span class="chip">${TIPOS[c.tipo] || 'Cableado'}</span><span class="faint" style="font-size:12px">Creada ${fechaCorta(c.creado_ms)}${c.actualizado_ms ? ' · editada ' + fechaCorta(c.actualizado_ms) : ''}</span></div>
+          ${c.pedidoId ? html`<div class="alert ok">${raw(icono('box'))}<div style="flex:1"><b>Convertida en pedido ${c.pedidoConsec}</b><span>Ya no se puede editar ni eliminar. Para hacer cambios, duplícala.</span></div><button class="btn sm" data-acc="verped">Ver pedido</button></div>` : ''}
           <div class="grid g2">
             <div><div class="section-title" style="margin-bottom:4px">Cliente</div><b>${c.empresa || '—'}</b><div class="muted">${[c.nit && 'NIT ' + c.nit, c.resp, c.tel, c.ciudad].filter(x => x && x !== '—').join(' · ')}</div></div>
             <div><div class="section-title" style="margin-bottom:4px">Proyecto</div><b>${c.cliente || '—'}</b><div class="muted">${c.titulo || ''} · Asesor: ${c.vendedor || nombreUsuario(c.uid, c)}</div></div>
@@ -101,11 +103,12 @@ export function abrirDetalle(id, tab = 'resumen') {
           </table></div></div>
           <div class="row" style="justify-content:flex-end;gap:24px;font-size:13px"><span class="muted">Subtotal <b style="color:var(--text)">${cop(c.subtotal)}</b></span><span class="muted">IVA <b style="color:var(--text)">${cop(c.iva)}</b></span><span style="font-size:17px;font-weight:700">${cop(c.total)}</span></div>
           <div class="dlg-actions" style="justify-content:space-between">
-            ${puedeEditar ? html`<button class="btn danger" data-acc="borrar">${raw(icono('trash'))} Eliminar</button>` : html`<span></span>`}
+            ${puedeEditar && !c.pedidoId ? html`<button class="btn danger" data-acc="borrar">${raw(icono('trash'))} Eliminar</button>` : html`<span></span>`}
             <div class="row">
               <button class="btn" data-acc="dup">${raw(icono('duplicate'))} Duplicar</button>
               <button class="btn" data-acc="pdf">${raw(icono('download'))} PDF</button>
-              ${puedeEditar ? html`<button class="btn primary" data-acc="editar">${raw(icono('edit'))} Editar</button>` : ''}
+              ${puedeEditar && !c.pedidoId ? html`<button class="btn" data-acc="editar">${raw(icono('edit'))} Editar</button>
+              ${estadoDe(c) !== 'perdida' ? html`<button class="btn primary" data-acc="pedido">${raw(icono('box'))} Convertir en pedido</button>` : ''}` : ''}
             </div>
           </div>
         </div>` : html`
@@ -128,6 +131,8 @@ export function abrirDetalle(id, tab = 'resumen') {
     if (acc('pdf')) acc('pdf').onclick = async () => { try { await generarPDF(c); } catch (e) { toast(e.message, 'err'); } };
     if (acc('editar')) acc('editar').onclick = () => { cerrar(); location.hash = '#/cotizar/' + c.id; };
     if (acc('dup')) acc('dup').onclick = () => { duplicar(c); cerrar(); location.hash = '#/cotizar'; toast('Copia lista para editar'); };
+    if (acc('verped')) acc('verped').onclick = () => { cerrar(); location.hash = '#/pedidos/' + c.pedidoId; };
+    if (acc('pedido')) acc('pedido').onclick = () => convertir(c, () => { pintar('resumen'); lista(); });
     if (acc('borrar')) acc('borrar').onclick = async () => {
       if (!await confirmar(`¿Eliminar la cotización ${c.consec}? Esta acción no se puede deshacer.`, { titulo: 'Eliminar', ok: 'Eliminar', peligro: true })) return;
       try { await D.eliminarCotizacion(c.id); S.cotizaciones = S.cotizaciones.filter(x => x.id !== c.id); cerrar(); lista(); toast(`${c.consec} eliminada`); }
