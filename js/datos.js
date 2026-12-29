@@ -206,6 +206,7 @@ export async function guardarReferenciasLote(lista, existentes = {}) {
     await b.commit();
     hechas.forEach(([id, d, ya]) => M.reflejar('referencias', id, d, ya));
   }
+  if (n) M.publicar('referencias');
   return n;
 }
 

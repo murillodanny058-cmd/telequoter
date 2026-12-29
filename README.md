@@ -42,6 +42,7 @@ Cuando el cliente acepta, abre la cotización y pulsa **Convertir en pedido**. S
 
 El plan gratuito tiene un límite diario de lecturas, y Firestore cobra una por documento descargado. `js/almacen.js` guarda en el navegador una copia de cotizaciones, clientes y referencias, y después pide solo lo que cambió. La copia se borra al cerrar sesión.
 
+- El catálogo se publica además comprimido en los documentos `_paquete` y `_paquete-0`, `_paquete-1`… de `referencias`, para que un equipo nuevo no lea miles de referencias una por una. Lo crea y actualiza la app cuando entra un administrador. No los edites; si se borran, se crean de nuevo leyendo todo el catálogo una vez.
 - Toda escritura debe pasar por `js/datos.js` y actualizar la fecha de modificación (`actualizado_ms`, `actualizadoMs` o `fechaMs`). Si no, los demás equipos no ven la edición hasta que su copia vence.
 - Si editas datos a mano en Firebase Console, pulsa **Actualizar** en Inicio o en el catálogo.
 

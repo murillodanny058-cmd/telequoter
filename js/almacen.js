@@ -6,6 +6,10 @@
      1) lo que cambió, usando la fecha de modificación que ya tiene cada documento, y
      2) cuántos documentos hay (count: 1 lectura por cada 1000), para detectar altas y borrados.
    Si el conteo no coincide o la copia es muy vieja, se descarga todo otra vez.
+
+   El catálogo tiene miles de referencias, así que ni siquiera la primera carga puede leerlas
+   una por una. El administrador publica el catálogo comprimido en unos pocos documentos
+   (ver "Paquete") y los demás equipos descargan eso más los cambios posteriores.
    Al cerrar sesión se borra. Todas las escrituras deben pasar por datos.js, que avisa aquí. */
 
 const MIN = 60 * 1000, HORA = 60 * MIN;
@@ -17,7 +21,7 @@ const MIN = 60 * 1000, HORA = 60 * MIN;
 export const REGLAS = {
   cotizaciones: { campo: 'actualizado_ms', margen: 10 * MIN, fresco: MIN,     alAbrir: false, completa: 24 * HORA },
   clientes:     { campo: 'actualizadoMs',  margen: 10 * MIN, fresco: MIN,     alAbrir: false, completa: 24 * HORA },
-  referencias:  { campo: 'fechaMs',        margen: 0,        fresco: 5 * MIN, alAbrir: true,  completa: 7 * 24 * HORA }
+  referencias:  { campo: 'fechaMs',        margen: 0,        fresco: 5 * MIN, alAbrir: true,  completa: 24 * HORA, paquete: true }
 };
 const ESPERA = 12 * 1000; // si la red no responde y hay copia, se usa la copia
 
@@ -80,6 +84,92 @@ async function leer(q) {
   return s;
 }
 
+/* ---------- Paquete: una colección grande, comprimida en pocos documentos ----------
+   Vive en la misma colección, con ids que empiezan por "_paquete", para usar los mismos permisos
+   (la lee todo el equipo, la escribe el administrador). Los documentos originales no cambian:
+   si el paquete se borra, el administrador lo vuelve a crear en su próxima carga.
+     _paquete    → { version, partes, cursor, total }
+     _paquete-0… → { version, datos: JSON comprimido con gzip } */
+const PAQ = '_paquete', PARTE = 900 * 1000; // un documento admite 1 MiB
+const PAGINA = 2000;
+const MAX_CAMBIOS = 300;                     // con más cambios sueltos que esto, se publica de nuevo
+const esPaquete = id => id.startsWith(PAQ);
+const soyAdmin = () => String(dueno).endsWith('|admin');
+const pasar = async (datos, flujo) => new Uint8Array(await new Response(new Blob([datos]).stream().pipeThrough(flujo)).arrayBuffer());
+
+async function bajarPaquete(n, man) {
+  const partes = await Promise.all(Array.from({ length: man.partes }, (_, i) => F.getDoc(F.doc(db, n, `${PAQ}-${i}`))));
+  if (partes.some(p => p.data()?.version !== man.version)) throw new Error('Paquete incompleto');
+  const json = new TextDecoder().decode(await pasar(new Blob(partes.map(p => p.data().datos.toUint8Array())), new DecompressionStream('gzip')));
+  return { docs: new Map(JSON.parse(json).map(d => [d.id, d])), cursor: man.cursor, version: man.version, completa: Date.now(), contada: 0 };
+}
+async function subirPaquete(n, c, antes) {
+  const gz = await pasar(JSON.stringify([...c.docs.values()]), new CompressionStream('gzip'));
+  const version = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, partes = Math.ceil(gz.length / PARTE);
+  const b = F.writeBatch(db);
+  for (let i = 0; i < partes; i++) b.set(F.doc(db, n, `${PAQ}-${i}`), { version, datos: F.Bytes.fromUint8Array(gz.subarray(i * PARTE, (i + 1) * PARTE)) });
+  for (let i = partes; i < (antes?.partes || 0); i++) b.delete(F.doc(db, n, `${PAQ}-${i}`));
+  b.set(F.doc(db, n, PAQ), { version, partes, cursor: c.cursor, total: c.docs.size });
+  await b.commit();
+  Object.assign(c, { version, borrados: [], sucio: false });
+}
+
+async function sincronizarPaquete(n, c) {
+  const r = REGLAS[n], col = F.collection(db, n), admin = soyAdmin();
+  const m = await F.getDoc(F.doc(db, n, PAQ)), man = m.exists() ? m.data() : null;
+  const pedida = c?.completa === 0; // botón Actualizar
+  try {
+    if (man && !pedida && c?.version !== man.version) {
+      try {
+        const borrados = c?.borrados || [], sucio = !!c?.sucio;
+        const nueva = await bajarPaquete(n, man);
+        borrados.forEach(id => nueva.docs.delete(id));
+        c = Object.assign(nueva, { borrados, sucio });
+      } catch (e) {
+        if (e.code) throw e; // error de Firebase
+        console.warn('paquete:', e.message);
+      }
+    }
+    let completa = !c || pedida, cambios = 0;
+    if (!completa) {
+      const s = await leer(F.query(col, F.where(r.campo, '>', c.cursor)));
+      s.docs.forEach(d => poner(c, n, d));
+      cambios = c.cambios = (c.cambios || 0) + s.size;
+      // Una vez al día el administrador comprueba que no falte ni sobre nada (1 lectura por cada 1000)
+      if (admin && Date.now() - (c.contada || 0) > r.completa) {
+        completa = (await F.getCountFromServer(col)).data().count - (man ? man.partes + 1 : 0) !== c.docs.size;
+        c.contada = Date.now();
+      }
+    }
+    if (completa) {
+      const nueva = { docs: new Map(), cursor: 0, completa: Date.now(), contada: Date.now(), sucio: true };
+      // Por páginas: en una sola consulta tan grande, una conexión lenta hace que el SDK se dé por desconectado
+      for (let ultimo = null; ;) {
+        const s = await leer(F.query(col, F.orderBy(F.documentId()), ...(ultimo ? [F.startAfter(ultimo)] : []), F.limit(PAGINA)));
+        s.docs.forEach(d => { if (!esPaquete(d.id)) poner(nueva, n, d); });
+        if (s.size < PAGINA) break;
+        ultimo = s.docs[s.size - 1];
+      }
+      c = nueva;
+    }
+    if (admin && c.docs.size && (!man || c.sucio || cambios > MAX_CAMBIOS)) {
+      try { await subirPaquete(n, c, man); c.cambios = 0; }
+      catch (e) { c.sucio = true; console.warn('No se pudo publicar el paquete:', e.message); }
+    }
+    return c;
+  } catch (e) { throw Object.assign(e, { copia: c }); }
+}
+/* Tras borrar o importar, publica pronto para que los demás equipos no tengan que leer todo */
+function publicarPronto(n) {
+  clearTimeout(timers['pub-' + n]);
+  timers['pub-' + n] = setTimeout(async () => {
+    if (enCurso[n]) await enCurso[n].catch(() => {});
+    if (!mem[n]) return;
+    mem[n].revisada = 0;
+    obtener(n).catch(e => console.warn('paquete:', e.message));
+  }, 1500);
+}
+
 async function sincronizar(n, uid) {
   const r = REGLAS[n], turno = sesion, inicio = Date.now();
   const col = F.collection(db, n);
@@ -91,7 +181,10 @@ async function sincronizar(n, uid) {
     if (turno !== sesion) throw new Error('La sesión cambió');
     if (c && r.alAbrir && inicio - c.revisada < r.fresco) return (mem[n] = c);
   }
-  try {
+  if (r.paquete) {
+    try { c = await sincronizarPaquete(n, c); }
+    catch (e) { throw Object.assign(e, { copia: e.copia || c }); }
+  } else try {
     // El vendedor filtra por su uid; sumarle la fecha pediría un índice, y sus documentos son pocos
     let completa = !c || !!uid || inicio - c.completa > r.completa;
     if (!completa) {
@@ -145,10 +238,17 @@ export async function obtener(n, uid = null) {
 export function reflejar(n, id, datos, parcial = false) {
   const c = mem[n];
   if (!c) return;
-  if (datos === null) c.docs.delete(id);
-  else if (!parcial) c.docs.set(id, { ...datos, id });
+  if (datos === null) {
+    c.docs.delete(id);
+    if (REGLAS[n].paquete) { (c.borrados ??= []).push(id); c.sucio = true; publicarPronto(n); }
+  } else if (!parcial) c.docs.set(id, { ...datos, id });
   else if (c.docs.has(id)) c.docs.set(id, { ...c.docs.get(id), ...datos });
   guardarDisco(n);
+}
+
+/** Avisa que se guardaron muchos documentos de una vez. */
+export function publicar(n) {
+  if (mem[n]) { mem[n].sucio = true; publicarPronto(n); }
 }
 
 /** Obliga a descargar completas estas colecciones la próxima vez que se pidan. */
