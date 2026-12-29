@@ -163,7 +163,8 @@ export function mensajeError(e) {
     'auth/weak-password': 'La contraseña debe tener al menos 6 caracteres.',
     'auth/network-request-failed': 'Sin conexión. Revisa tu internet.',
     'permission-denied': 'No tienes permiso para esta acción.',
-    'unavailable': 'Sin conexión con la base de datos. Intenta de nuevo.'
+    'unavailable': 'Sin conexión con la base de datos. Intenta de nuevo.',
+    'resource-exhausted': 'Se agotó la cuota diaria gratuita de Firebase. Se renueva cada día a medianoche (hora del Pacífico, 2-3 a.m. en Colombia). Tu borrador queda guardado en este navegador.'
   };
   return m[e?.code] || e?.message || 'Ocurrió un error inesperado.';
 }
