@@ -41,13 +41,62 @@ service cloud.firestore {
     // COTIZACIONES: el vendedor solo maneja las suyas. El admin, todas.
     // Al editar no cambian ni el dueño ni el número.
     match /cotizaciones/{id} {
-      allow read, delete: if esAdmin()
+      allow read: if esAdmin()
         || (esEquipo() && resource.data.uid == request.auth.uid);
+      // Una cotización convertida en pedido no se borra.
+      allow delete: if (esAdmin()
+          || (esEquipo() && resource.data.uid == request.auth.uid))
+        && resource.data.get('pedidoId', null) == null;
       allow create: if esEquipo()
-        && request.resource.data.uid == request.auth.uid;
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.get('pedidoId', null) == null;
       allow update: if (esAdmin()
           || (esEquipo() && resource.data.uid == request.auth.uid))
-        && igual('uid') && igual('consec');
+        && igual('uid') && igual('consec')
+        && (sinTocarPedido() || seConvierte(id));
+
+      // Sin pedido se edita libremente. Con pedido solo cambian el estado y el seguimiento.
+      function sinTocarPedido() {
+        return igual('pedidoId') && igual('pedidoConsec')
+          && (resource.data.get('pedidoId', null) == null
+            || request.resource.data.diff(resource.data).affectedKeys()
+              .hasOnly(['estado', 'seguimientos', 'actualizado_ms']));
+      }
+      // Al convertir, el pedido se crea en la misma operación.
+      function seConvierte(id) {
+        return resource.data.get('pedidoId', null) == null
+          && request.resource.data.pedidoId == id
+          && !exists(/databases/$(database)/documents/pedidos/$(id))
+          && getAfter(/databases/$(database)/documents/pedidos/$(id)).data.consec == request.resource.data.pedidoConsec
+          && request.resource.data.diff(resource.data).affectedKeys()
+            .hasOnly(['pedidoId', 'pedidoConsec', 'estado', 'seguimientos', 'actualizado_ms']);
+      }
+    }
+
+    // PEDIDOS: nacen de una cotización y llevan su mismo id, dueño, materiales y total.
+    // El vendedor maneja los suyos; el admin, todos. No se borran: se cancelan.
+    match /pedidos/{id} {
+      function cotizacion() {
+        return get(/databases/$(database)/documents/cotizaciones/$(id)).data;
+      }
+      function estadoValido() {
+        return request.resource.data.estado in ['pendiente', 'en_proceso', 'entregado', 'cancelado'];
+      }
+      allow read: if esAdmin()
+        || (esEquipo() && resource.data.uid == request.auth.uid);
+      allow create: if (esAdmin()
+          || (esEquipo() && request.resource.data.uid == request.auth.uid))
+        && request.resource.data.cotizacionId == id
+        && request.resource.data.estado == 'pendiente'
+        && request.resource.data.get('uid', null) == cotizacion().get('uid', null)
+        && request.resource.data.get('items', null) == cotizacion().get('items', null)
+        && request.resource.data.get('total', null) == cotizacion().get('total', null)
+        && getAfter(/databases/$(database)/documents/cotizaciones/$(id)).data.get('pedidoId', null) == id;
+      allow update: if (esAdmin()
+          || (esEquipo() && resource.data.uid == request.auth.uid))
+        && estadoValido()
+        && request.resource.data.diff(resource.data).affectedKeys()
+          .hasOnly(['estado', 'ordenCompra', 'entrega', 'notas', 'movimientos', 'actualizado_ms']);
     }
 
     // CLIENTES: directorio compartido. El vendedor crea y edita, y borra solo los que creó.
@@ -75,6 +124,15 @@ service cloud.firestore {
     match /config/consecutivo {
       allow read: if esEquipo();
       allow create: if esAdmin() && request.resource.data.ultimo is int;
+      allow update: if (esAdmin() && request.resource.data.ultimo is int)
+        || (esEquipo() && request.resource.data.ultimo == resource.data.ultimo + 1);
+      allow delete: if esAdmin();
+    }
+
+    // Número del último pedido: empieza en 1 y avanza de uno en uno.
+    match /config/consecutivoPedidos {
+      allow read: if esEquipo();
+      allow create: if esEquipo() && request.resource.data.ultimo == 1;
       allow update: if (esAdmin() && request.resource.data.ultimo is int)
         || (esEquipo() && request.resource.data.ultimo == resource.data.ultimo + 1);
       allow delete: if esAdmin();

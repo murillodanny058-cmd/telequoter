@@ -16,7 +16,7 @@ js/catalogo.js        Catálogo base de productos y precios
 js/calculos.js        Motor de cálculo, validación técnica y sugerencias (funciones puras)
 js/pdf.js             PDF de la cotización
 js/util.js            Utilidades: escapado HTML, formato COP, diálogos, avisos, iconos
-js/vistas/*.js        Pantallas: inicio, cotizador, historial, clientes, admin
+js/vistas/*.js        Pantallas: inicio, cotizador, historial, pedidos, clientes, admin
 firestore.rules       Reglas de seguridad de Firestore
 ```
 
@@ -28,6 +28,14 @@ firestore.rules       Reglas de seguridad de Firestore
 4. En **Administración → Empresa y numeración**, completa los datos de la empresa (aparecen en el PDF) y las condiciones comerciales por defecto.
 
 Los datos existentes (`cotizaciones`, `clientes`, `referencias`, `usuarios`) son compatibles con esta versión.
+
+## Pedidos
+
+Cuando el cliente acepta, abre la cotización y pulsa **Convertir en pedido**. Se crea un pedido con su propio número (`PED-001`, `PED-002`…) y una copia de los materiales y precios, y la cotización queda como **Ganada**.
+
+- Cada cotización genera un solo pedido. Después de convertirla no se puede editar ni eliminar; para hacer cambios, duplícala.
+- En **Pedidos** se registra el avance (pendiente, en proceso, entregado o cancelado), la orden de compra y la fecha de entrega. Los pedidos no se eliminan: se cancelan.
+- Los pedidos se guardan en la colección `pedidos`. Si `firestore.rules` no está publicado con esa sección, convertir muestra "No tienes permiso para esta acción".
 
 ## Precios
 

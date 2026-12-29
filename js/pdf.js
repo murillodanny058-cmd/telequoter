@@ -1,6 +1,6 @@
 /* Generación del PDF de la cotización (A4) con jsPDF + AutoTable */
 import { S } from './estado.js';
-import { precioVenta, totales, slugArchivo } from './util.js';
+import { fechaCorta, fechaLarga, precioVenta, totales, slugArchivo } from './util.js';
 
 const ROJO = [200, 40, 28], TXT = [26, 26, 24], GRIS = [110, 110, 104], LINEA = [225, 224, 218], FONDO = [247, 246, 243];
 const m = n => '$' + Math.round(+n || 0).toLocaleString('es-CO');
@@ -19,13 +19,14 @@ function esperarLib() {
   });
 }
 
-/** c: documento de cotización (mismo formato que se guarda en Firestore). */
+/** c: documento de cotización o de pedido (mismo formato que se guarda en Firestore). */
 export async function generarPDF(c, { descargar = true } = {}) {
   const jsPDF = await esperarLib();
   const doc = new jsPDF({ unit: 'mm', format: 'a4' });
   const W = 210, H = 297, M = 14, ancho = W - M * 2;
   const E = S.empresa || {};
   const items = c.items || [];
+  const esPedido = !!c.cotizacionId;
   const tot = totales(items);
 
   /* ---- Encabezado ---- */
@@ -39,12 +40,12 @@ export async function generarPDF(c, { descargar = true } = {}) {
   if (contacto) doc.text(t(contacto), M, 27);
 
   doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(...ROJO);
-  doc.text('COTIZACIÓN', W - M, 13, { align: 'right' });
+  doc.text(esPedido ? 'PEDIDO' : 'COTIZACIÓN', W - M, 13, { align: 'right' });
   doc.setFontSize(16); doc.setTextColor(...TXT);
   doc.text(t(c.consec || 'Borrador'), W - M, 20, { align: 'right' });
   doc.setFont('helvetica', 'normal'); doc.setFontSize(8.2); doc.setTextColor(...GRIS);
-  doc.text(t(`Fecha: ${c.fechaStr || c.fecha_str || ''}`), W - M, 25, { align: 'right' });
-  doc.text(t(`Vigencia: ${c.vigencia || 30} días`), W - M, 29.5, { align: 'right' });
+  doc.text(t(`Fecha: ${esPedido ? fechaCorta(c.creado_ms) : c.fechaStr || c.fecha_str || ''}`), W - M, 25, { align: 'right' });
+  doc.text(t(esPedido ? `Cotización: ${c.cotConsec || '—'}` : `Vigencia: ${c.vigencia || 30} días`), W - M, 29.5, { align: 'right' });
 
   doc.setDrawColor(...LINEA); doc.setLineWidth(0.3); doc.line(M, 34, W - M, 34);
 
@@ -63,11 +64,11 @@ export async function generarPDF(c, { descargar = true } = {}) {
     return yy;
   };
   const y1 = bloque(M, 'CLIENTE', [['', c.empresa], ['NIT', c.nit], ['Contacto', c.resp], ['Teléfono', c.tel], ['Dirección', [c.dir, c.ciudad].filter(x => x && x !== '—').join(', ')]]);
-  const y2 = bloque(col2, 'PROYECTO', [['', c.cliente], ['Solución', c.titulo], ['Asesor', c.vendedor]]);
+  const y2 = bloque(col2, 'PROYECTO', [['', c.cliente], ['Solución', c.titulo], ['Asesor', c.vendedor], ...(esPedido ? [['Orden de compra', c.ordenCompra], ['Entrega', c.entrega && fechaLarga(c.entrega)]] : [])]);
   y = Math.max(y1, y2) + 3;
 
   /* ---- Resumen ejecutivo ---- */
-  if (c.resumen) {
+  if (c.resumen && !esPedido) {
     doc.setFillColor(...FONDO);
     const lineas = doc.splitTextToSize(t(c.resumen.replace(/\n+/g, ' ')), ancho - 8);
     const h = lineas.length * 3.7 + 10;
@@ -131,7 +132,8 @@ export async function generarPDF(c, { descargar = true } = {}) {
     l.forEach(li => { nuevaPag(4); doc.text(li, M, y); y += 3.8; });
     y += 4;
   };
-  texto('RECOMENDACIONES TÉCNICAS', c.rec);
+  if (esPedido) texto('NOTAS DEL PEDIDO', c.notas);
+  else texto('RECOMENDACIONES TÉCNICAS', c.rec);
   texto('CONDICIONES COMERCIALES', c.obs || E.condiciones);
 
   /* ---- Firmas ---- */
@@ -152,7 +154,7 @@ export async function generarPDF(c, { descargar = true } = {}) {
     doc.setPage(i);
     doc.setDrawColor(...LINEA); doc.setLineWidth(0.3); doc.line(M, H - 13, W - M, H - 13);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(...GRIS);
-    doc.text(t(`Precios en pesos colombianos. Válida por ${c.vigencia || 30} días desde su emisión, sujeta a disponibilidad de inventario.`), M, H - 8.5);
+    doc.text(t(esPedido ? 'Precios en pesos colombianos.' : `Precios en pesos colombianos. Válida por ${c.vigencia || 30} días desde su emisión, sujeta a disponibilidad de inventario.`), M, H - 8.5);
     doc.text(`${i} / ${n}`, W - M, H - 8.5, { align: 'right' });
   }
 

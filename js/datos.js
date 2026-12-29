@@ -2,10 +2,13 @@
    Colecciones (compatibles con la versión anterior):
      usuarios/{uid}      → { email, nombre, rol: 'admin'|'vendedor', activo }
      cotizaciones/{id}   → { uid, consec, cliente, empresa, items[], total, estado, seguimientos[] ... }
+     pedidos/{id}        → copia de la cotización aceptada + { consec: PED-xxx, cotizacionId, estado, entrega, ordenCompra }
+                           (usa el mismo id de la cotización: así solo puede haber un pedido por cotización)
      clientes/{id}       → { empresa, nit, contacto, tel, email, ciudad, direccion, sector, notas }
      referencias/{id}    → { ref, desc, descripcion, precio, unit, subcat, categoria }
      config/empresa      → datos de la empresa que emite las cotizaciones
-     config/consecutivo  → { ultimo: n }  (numeración global COT-xxx) */
+     config/consecutivo  → { ultimo: n }  (numeración global COT-xxx)
+     config/consecutivoPedidos → { ultimo: n }  (numeración global PED-xxx) */
 
 const V = '10.12.2';
 const B = `https://www.gstatic.com/firebasejs/${V}`;
@@ -79,6 +82,58 @@ export async function crearCotizacion(datos, semilla = 0) {
 export const actualizarCotizacion = (id, datos) =>
   F.updateDoc(ref('cotizaciones', id), limpio({ ...datos, actualizado_ms: Date.now() }));
 export const eliminarCotizacion = id => F.deleteDoc(ref('cotizaciones', id));
+
+/* ---------- Pedidos ---------- */
+const errorApp = m => Object.assign(new Error(m), { code: 'app' });
+/** Convierte una cotización en pedido. En una sola transacción copia la cotización guardada,
+ *  asigna el número PED y marca la cotización como ganada.
+ *  `totalVisto` es el total que la persona confirmó: si otro usuario lo cambió, no se convierte. */
+export async function convertirEnPedido(cotId, { totalVisto, ordenCompra, entrega, notas, autor, fechaStr }) {
+  const cotRef = ref('cotizaciones', cotId), pedRef = ref('pedidos', cotId), nRef = ref('config', 'consecutivoPedidos');
+  return F.runTransaction(db, async tx => {
+    const s = await tx.get(cotRef);
+    if (!s.exists()) throw errorApp('Esta cotización ya no existe.');
+    const c = s.data();
+    if (c.pedidoId) throw errorApp(`Esta cotización ya se convirtió en el pedido ${c.pedidoConsec}.`);
+    if (!c.items?.length) throw errorApp('La cotización no tiene materiales.');
+    if ((+c.total || 0) !== (+totalVisto || 0)) throw errorApp('La cotización cambió mientras la revisabas. Recarga la página y confirma el nuevo total.');
+    const k = await tx.get(nRef);
+    const n = k.exists() ? (k.data().ultimo || 0) + 1 : 1;
+    const consec = 'PED-' + String(n).padStart(3, '0');
+    const ahora = Date.now(), uid = auth.currentUser.uid;
+    const { seguimientos = [], actualizado_ms, estado, ...copia } = c;
+    const pedido = limpio({
+      ...copia, id: cotId, consec, cotizacionId: cotId, cotConsec: c.consec || '', estado: 'pendiente',
+      ordenCompra, entrega, notas, creado_ms: ahora, creadoPor: uid,
+      movimientos: [{ fecha: ahora, fechaStr, autor, uid, estado: 'pendiente' }]
+    });
+    const cambios = limpio({
+      pedidoId: cotId, pedidoConsec: consec, estado: 'ganada', actualizado_ms: ahora,
+      seguimientos: [...seguimientos, { fecha: ahora, fechaStr, autor, uid, estado: 'ganada', comentario: `Convertida en pedido ${consec}` }]
+    });
+    tx.set(nRef, { ultimo: n });
+    tx.set(pedRef, pedido);
+    tx.update(cotRef, cambios);
+    return { pedido, cambios };
+  });
+}
+/** El administrador lee por páginas (más recientes primero) para cuidar la cuota de lecturas.
+ *  El vendedor lee solo los suyos. */
+export const PEDIDOS_PAGINA = 50;
+export async function listarPedidos({ uid, todos, antesDe = null }) {
+  const q = todos
+    ? F.query(col('pedidos'), F.orderBy('creado_ms', 'desc'), ...(antesDe ? [F.startAfter(antesDe)] : []), F.limit(PEDIDOS_PAGINA))
+    : F.query(col('pedidos'), F.where('uid', '==', uid));
+  const s = await F.getDocs(q);
+  return { lista: s.docs.map(conId).sort((a, b) => (b.creado_ms || 0) - (a.creado_ms || 0)), hayMas: !!todos && s.size === PEDIDOS_PAGINA };
+}
+export async function obtenerPedido(id) {
+  const s = await F.getDoc(ref('pedidos', id));
+  return s.exists() ? conId(s) : null;
+}
+/** Cambia datos del pedido y agrega el movimiento sin pisar los de otros usuarios. */
+export const actualizarPedido = (id, datos, movimiento) =>
+  F.updateDoc(ref('pedidos', id), { ...limpio({ ...datos, actualizado_ms: Date.now() }), movimientos: F.arrayUnion(limpio(movimiento)) });
 
 /* ---------- Clientes ---------- */
 export async function listarClientes() {

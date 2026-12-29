@@ -56,6 +56,7 @@ export async function render(el, [id]) {
       el.innerHTML = '<div class="page"><div class="spinner"></div></div>';
       const c = await D.obtenerCotizacion(id);
       if (!c) { toast('No se encontró la cotización', 'err'); location.hash = '#/historial'; return; }
+      if (c.pedidoId) { toast(`${c.consec} ya es el pedido ${c.pedidoConsec} y no se puede editar. Duplícala para hacer cambios.`, 'err'); location.hash = '#/historial/' + id; return; }
       S.borrador = desdeDoc(c);
     }
   } else if (!S.borrador || S.borrador.id) {
