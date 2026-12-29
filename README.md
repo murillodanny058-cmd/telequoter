@@ -23,8 +23,8 @@ firestore.rules       Reglas de seguridad de Firestore
 ## Puesta en marcha
 
 1. **Publicar las reglas de seguridad.** En Firebase Console → Firestore Database → Reglas, pega el contenido de `firestore.rules` y publica. Sin este paso los roles solo existen en la interfaz.
-2. **Verificar el perfil del administrador.** En la colección `usuarios`, el documento con tu UID debe tener `rol: "admin"`. Los usuarios sin documento en `usuarios` ya no pueden entrar.
-3. **Entrar una vez como administrador.** La primera vez se crea el contador global de cotizaciones (`config/consecutivo`), partiendo del número más alto ya usado.
+2. **Verificar el perfil del administrador.** En la colección `usuarios`, el documento con tu UID debe tener `rol: "admin"`. Los usuarios sin documento en `usuarios` ya no pueden entrar. Cada vendedor necesita `rol: "vendedor"`.
+3. **Entrar una vez como administrador.** La primera vez se crea el contador global de cotizaciones (`config/consecutivo`), partiendo del número más alto ya usado. Hasta entonces los vendedores no pueden guardar cotizaciones.
 4. En **Administración → Empresa y numeración**, completa los datos de la empresa (aparecen en el PDF) y las condiciones comerciales por defecto.
 
 Los datos existentes (`cotizaciones`, `clientes`, `referencias`, `usuarios`) son compatibles con esta versión.
