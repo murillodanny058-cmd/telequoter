@@ -10,6 +10,9 @@
      config/consecutivo  → { ultimo: n }  (numeración global COT-xxx)
      config/consecutivoPedidos → { ultimo: n }  (numeración global PED-xxx) */
 
+import * as M from './almacen.js';
+export { alUsarCopia, cambiarDueno, vencer } from './almacen.js';
+
 const V = '10.12.2';
 const B = `https://www.gstatic.com/firebasejs/${V}`;
 const { initializeApp, deleteApp } = await import(`${B}/firebase-app.js`);
@@ -28,6 +31,7 @@ export const firebaseConfig = {
 const app = initializeApp(firebaseConfig);
 const auth = A.getAuth(app);
 const db = F.getFirestore(app);
+M.iniciar(F, db);
 await A.setPersistence(auth, A.browserLocalPersistence).catch(() => {});
 
 const conId = d => ({ id: d.id, ...d.data() });
@@ -50,9 +54,8 @@ export async function perfil(uid) {
 
 /* ---------- Cotizaciones ---------- */
 export async function listarCotizaciones({ uid, todas }) {
-  const q = todas ? col('cotizaciones') : F.query(col('cotizaciones'), F.where('uid', '==', uid));
-  const s = await F.getDocs(q);
-  return s.docs.map(conId).sort((a, b) => (b.creado_ms || 0) - (a.creado_ms || 0));
+  const l = await M.obtener('cotizaciones', todas ? null : uid);
+  return l.sort((a, b) => (b.creado_ms || 0) - (a.creado_ms || 0));
 }
 export async function obtenerCotizacion(id) {
   const s = await F.getDoc(ref('cotizaciones', id));
@@ -67,6 +70,7 @@ export async function leerConsecutivo() {
  *  `semilla` se usa solo si el contador aún no existe (primera vez). */
 export async function crearCotizacion(datos, semilla = 0) {
   const nuevo = F.doc(col('cotizaciones'));
+  let doc;
   const consec = await F.runTransaction(db, async tx => {
     const cRef = ref('config', 'consecutivo');
     const c = await tx.get(cRef);
@@ -74,14 +78,23 @@ export async function crearCotizacion(datos, semilla = 0) {
     const consec = 'COT-' + String(n).padStart(3, '0');
     if (c.exists()) tx.update(cRef, { ultimo: n });
     else tx.set(cRef, { ultimo: n });
-    tx.set(nuevo, limpio({ ...datos, id: nuevo.id, consec, creado_ms: Date.now() }));
+    const ahora = Date.now();
+    doc = limpio({ ...datos, id: nuevo.id, consec, creado_ms: ahora, actualizado_ms: ahora });
+    tx.set(nuevo, doc);
     return consec;
   });
+  M.reflejar('cotizaciones', nuevo.id, doc);
   return { id: nuevo.id, consec };
 }
-export const actualizarCotizacion = (id, datos) =>
-  F.updateDoc(ref('cotizaciones', id), limpio({ ...datos, actualizado_ms: Date.now() }));
-export const eliminarCotizacion = id => F.deleteDoc(ref('cotizaciones', id));
+export async function actualizarCotizacion(id, datos) {
+  const d = limpio({ ...datos, actualizado_ms: Date.now() });
+  await F.updateDoc(ref('cotizaciones', id), d);
+  M.reflejar('cotizaciones', id, d, true);
+}
+export async function eliminarCotizacion(id) {
+  await F.deleteDoc(ref('cotizaciones', id));
+  M.reflejar('cotizaciones', id, null);
+}
 
 /* ---------- Pedidos ---------- */
 const errorApp = m => Object.assign(new Error(m), { code: 'app' });
@@ -90,7 +103,7 @@ const errorApp = m => Object.assign(new Error(m), { code: 'app' });
  *  `totalVisto` es el total que la persona confirmó: si otro usuario lo cambió, no se convierte. */
 export async function convertirEnPedido(cotId, { totalVisto, ordenCompra, entrega, notas, autor, fechaStr }) {
   const cotRef = ref('cotizaciones', cotId), pedRef = ref('pedidos', cotId), nRef = ref('config', 'consecutivoPedidos');
-  return F.runTransaction(db, async tx => {
+  const r = await F.runTransaction(db, async tx => {
     const s = await tx.get(cotRef);
     if (!s.exists()) throw errorApp('Esta cotización ya no existe.');
     const c = s.data();
@@ -116,6 +129,8 @@ export async function convertirEnPedido(cotId, { totalVisto, ordenCompra, entreg
     tx.update(cotRef, cambios);
     return { pedido, cambios };
   });
+  M.reflejar('cotizaciones', cotId, r.cambios, true);
+  return r;
 }
 /** El administrador lee por páginas (más recientes primero) para cuidar la cuota de lecturas.
  *  El vendedor lee solo los suyos. */
@@ -137,43 +152,61 @@ export const actualizarPedido = (id, datos, movimiento) =>
 
 /* ---------- Clientes ---------- */
 export async function listarClientes() {
-  const s = await F.getDocs(col('clientes'));
-  return s.docs.map(conId).sort((a, b) => (a.empresa || '').localeCompare(b.empresa || ''));
+  return (await M.obtener('clientes')).sort((a, b) => (a.empresa || '').localeCompare(b.empresa || ''));
 }
 export async function guardarCliente(id, datos) {
-  if (id) { await F.updateDoc(ref('clientes', id), limpio({ ...datos, actualizadoMs: Date.now() })); return id; }
+  if (id) {
+    const d = limpio({ ...datos, actualizadoMs: Date.now() });
+    await F.updateDoc(ref('clientes', id), d);
+    M.reflejar('clientes', id, d, true);
+    return id;
+  }
   const r = F.doc(col('clientes'));
-  await F.setDoc(r, limpio({ ...datos, id: r.id, creadoMs: Date.now(), actualizadoMs: Date.now(), creadoPor: auth.currentUser?.uid || '' }));
+  const d = limpio({ ...datos, id: r.id, creadoMs: Date.now(), actualizadoMs: Date.now(), creadoPor: auth.currentUser?.uid || '' });
+  await F.setDoc(r, d);
+  M.reflejar('clientes', r.id, d);
   return r.id;
 }
-export const eliminarCliente = id => F.deleteDoc(ref('clientes', id));
+export async function eliminarCliente(id) {
+  await F.deleteDoc(ref('clientes', id));
+  M.reflejar('clientes', id, null);
+}
 
 /* ---------- Referencias (catálogo de precios) ---------- */
 export async function listarReferencias() {
-  const s = await F.getDocs(col('referencias'));
-  return s.docs.map(d => { const r = conId(d); r.desc = r.descripcion || r.desc || ''; return r; });
+  const l = await M.obtener('referencias');
+  l.forEach(r => { r.desc = r.descripcion || r.desc || ''; });
+  return l;
 }
 export async function guardarReferencia(id, datos) {
   const d = limpio({ ...datos, descripcion: datos.desc, fechaMs: Date.now() });
-  if (id) { await F.updateDoc(ref('referencias', id), d); return id; }
+  if (id) { await F.updateDoc(ref('referencias', id), d); M.reflejar('referencias', id, d, true); return id; }
   const r = F.doc(col('referencias'));
   await F.setDoc(r, { ...d, id: r.id });
+  M.reflejar('referencias', r.id, d);
   return r.id;
 }
-export const eliminarReferencia = id => F.deleteDoc(ref('referencias', id));
+export async function eliminarReferencia(id) {
+  await F.deleteDoc(ref('referencias', id));
+  M.reflejar('referencias', id, null);
+}
 /** Inserta o actualiza en lote. Si `existentes` trae el id de una referencia con el mismo código, la actualiza. */
 export async function guardarReferenciasLote(lista, existentes = {}) {
   let n = 0;
   for (let i = 0; i < lista.length; i += 400) {
-    const b = F.writeBatch(db);
+    const b = F.writeBatch(db), hechas = [];
     lista.slice(i, i + 400).forEach(r => {
       const id = existentes[r.ref];
       const dref = id ? ref('referencias', id) : F.doc(col('referencias'));
-      b.set(dref, limpio({ ...r, id: dref.id, descripcion: r.desc, fechaMs: Date.now() }), { merge: true });
+      const d = limpio({ ...r, id: dref.id, descripcion: r.desc, fechaMs: Date.now() });
+      b.set(dref, d, { merge: true });
+      hechas.push([dref.id, d, !!id]);
       n++;
     });
     await b.commit();
+    hechas.forEach(([id, d, ya]) => M.reflejar('referencias', id, d, ya));
   }
+  if (n) M.publicar('referencias');
   return n;
 }
 

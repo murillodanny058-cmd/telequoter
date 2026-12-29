@@ -30,16 +30,17 @@ function pintar() {
 /* ================== CATÁLOGO ================== */
 async function catalogo(b) {
   await refs(true);
-  const propios = S.refs.length;
+  const propios = S.refs.length, repetidas = propios - new Set(S.refs.map(r => r.ref)).size;
   b.innerHTML = String(html`
   <div class="card">
-    <div class="card-head"><div><h2>Catálogo de precios</h2><div class="sub">${propios} referencias con precio propio · ${BASE.length} en el catálogo base. Los precios que edites aquí se usan automáticamente al calcular.</div></div></div>
+    <div class="card-head"><div><h2>Catálogo de precios</h2><div class="sub">${propios} referencias con precio propio${repetidas ? ` (${repetidas} repetidas)` : ''} · ${BASE.length} en el catálogo base. Los precios que edites aquí se usan automáticamente al calcular.</div></div></div>
     <div class="toolbar">
       <div class="search">${raw(icono('search'))}<input id="k-q" placeholder="Buscar referencia o descripción…" value="${fc.q}" aria-label="Buscar"></div>
       <select id="k-cat" aria-label="Marca"><option value="">Todas las marcas</option>${Object.entries(CATEGORIAS).map(([k, v]) => html`<option value="${k}" ${fc.cat === k ? raw('selected') : ''}>${v}</option>`)}</select>
       <select id="k-sub" aria-label="Tipo"><option value="">Todos los tipos</option>${Object.entries(SUBCATS).map(([k, v]) => html`<option value="${k}" ${fc.sub === k ? raw('selected') : ''}>${v}</option>`)}</select>
       <button class="btn" id="k-nueva">${raw(icono('plus'))} Referencia</button>
       <button class="btn" id="k-imp">${raw(icono('upload'))} Importar</button>
+      <button class="btn" id="k-act" title="Descarga de nuevo todo el catálogo desde Firebase">Actualizar</button>
       <button class="btn" id="k-exp">${raw(icono('download'))} Exportar</button>
     </div>
     <div id="k-lista"></div>
@@ -70,6 +71,10 @@ async function catalogo(b) {
   $('#k-nueva', b).onclick = () => editarRef(null, lista);
   $('#k-imp', b).onclick = () => importar(lista);
   $('#k-exp', b).onclick = exportar;
+  $('#k-act', b).onclick = async () => {
+    if (!await confirmar(`Esto vuelve a leer las ${propios} referencias una por una y gasta ${propios} de las 50.000 lecturas gratuitas del día. Úsalo solo si cambiaste precios a mano en Firebase Console.`, { titulo: 'Actualizar catálogo', ok: 'Actualizar' })) return;
+    await D.vencer('referencias'); pintar();
+  };
   lista();
 }
 
@@ -144,8 +149,14 @@ function importar(despues) {
         categoria: kC && CATEGORIAS[String(r[kC]).trim().toLowerCase()] ? String(r[kC]).trim().toLowerCase() : (fc.cat || 'otros'),
         subcat: kS ? String(r[kS]).trim().toLowerCase() : ''
       }));
-      const nuevos = filas.filter(r => !S.refs.some(x => x.ref === r.ref)).length;
-      $('#im-prev', body).innerHTML = `<div class="alert ok">${icono('check')}<div><b>${filas.length} filas leídas</b><span>${nuevos} nuevas · ${filas.length - nuevos} actualizaciones. Primeras: ${filas.slice(0, 3).map(r => esc(`${r.ref} ${cop(r.precio)}`)).join(', ')}</span></div></div>`;
+      /* Solo se escriben las filas que cambian: el plan gratuito permite 20.000 escrituras al día */
+      const leidas = filas.length, actual = Object.fromEntries(S.refs.map(r => [r.ref, r]));
+      filas = filas.filter(r => {
+        const x = actual[r.ref];
+        return !x || +x.precio !== r.precio || x.desc !== r.desc || (x.unit || 'und') !== r.unit || x.categoria !== r.categoria || (x.subcat || '') !== r.subcat;
+      });
+      const nuevos = filas.filter(r => !actual[r.ref]).length;
+      $('#im-prev', body).innerHTML = `<div class="alert ok">${icono('check')}<div><b>${leidas} filas leídas</b><span>${nuevos} nuevas · ${filas.length - nuevos} actualizaciones · ${leidas - filas.length} sin cambios. Primeras: ${filas.slice(0, 3).map(r => esc(`${r.ref} ${cop(r.precio)}`)).join(', ')}</span></div></div>`;
       $('#im-ok', body).disabled = !filas.length;
     } catch (ex) { $('#im-prev', body).innerHTML = `<div class="alert error">${icono('ban')}<div><b>No se pudo leer el archivo</b><span>${esc(ex.message)}</span></div></div>`; }
   };
