@@ -11,6 +11,7 @@ index.html            Página única: carga estilos, jsPDF y js/app.js
 css/app.css           Sistema visual (modo claro/oscuro, responsive)
 js/app.js             Arranque, login, navegación por secciones (#/inicio, #/cotizar…)
 js/datos.js           Toda la comunicación con Firebase
+js/almacen.js         Copia local de las colecciones, para gastar menos lecturas
 js/estado.js          Sesión y datos en memoria
 js/catalogo.js        Catálogo base de productos y precios
 js/calculos.js        Motor de cálculo, validación técnica y sugerencias (funciones puras)
@@ -36,6 +37,13 @@ Cuando el cliente acepta, abre la cotización y pulsa **Convertir en pedido**. S
 - Cada cotización genera un solo pedido. Después de convertirla no se puede editar ni eliminar; para hacer cambios, duplícala.
 - En **Pedidos** se registra el avance (pendiente, en proceso, entregado o cancelado), la orden de compra y la fecha de entrega. Los pedidos no se eliminan: se cancelan.
 - Los pedidos se guardan en la colección `pedidos`. Si `firestore.rules` no está publicado con esa sección, convertir muestra "No tienes permiso para esta acción".
+
+## Lecturas de Firestore
+
+El plan gratuito tiene un límite diario de lecturas, y Firestore cobra una por documento descargado. `js/almacen.js` guarda en el navegador una copia de cotizaciones, clientes y referencias, y después pide solo lo que cambió. La copia se borra al cerrar sesión.
+
+- Toda escritura debe pasar por `js/datos.js` y actualizar la fecha de modificación (`actualizado_ms`, `actualizadoMs` o `fechaMs`). Si no, los demás equipos no ven la edición hasta que su copia vence.
+- Si editas datos a mano en Firebase Console, pulsa **Actualizar** en Inicio o en el catálogo.
 
 ## Precios
 

@@ -12,12 +12,19 @@ export async function render(el) {
     <div class="page-head">
       <div><h1>${h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches'}, ${S.nombre.split(' ')[0]}</h1>
       <p>${S.esAdmin ? 'Resumen comercial de todo el equipo.' : 'Resumen de tus cotizaciones.'}</p></div>
-      <a class="btn primary lg" href="#/cotizar">${raw(icono('plus'))} Nueva cotización</a>
+      <div class="row"><button class="btn lg" id="i-act" title="Descarga de nuevo cotizaciones y clientes desde Firebase">Actualizar</button>
+      <a class="btn primary lg" href="#/cotizar">${raw(icono('plus'))} Nueva cotización</a></div>
     </div>
     <div id="i-cuerpo">
       <div class="kpis">${[1, 2, 3, 4].map(() => html`<div class="card kpi"><div class="kpi-label skeleton">Cargando</div><div class="kpi-val skeleton">$0000</div></div>`)}</div>
     </div>
   </div>`);
+  $('#i-act', el).onclick = async e => {
+    e.currentTarget.disabled = true;
+    await D.vencer('cotizaciones', 'clientes');
+    S.clientes = null;
+    render(el);
+  };
   let cots;
   try { [cots] = await Promise.all([cotizaciones(true), usuarios()]); }
   catch (e) { $('#i-cuerpo', el).innerHTML = `<div class="card card-pad">${esc(D.mensajeError(e))}</div>`; return; }

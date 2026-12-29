@@ -76,6 +76,24 @@ function pantallaLogin() {
   });
   $('#li-email').focus();
 }
+/* No se pudo leer el perfil (sin red o cuota agotada): no es que la cuenta esté sin habilitar */
+function pantallaSinPerfil(e) {
+  root.innerHTML = String(html`
+  <div class="splash"><div class="card card-pad stack" style="max-width:440px;margin:16px">
+    <div class="row">${raw(icono('alert'))}<h2>No se pudo abrir tu cuenta</h2></div>
+    <p class="muted">${D.mensajeError(e)}</p>
+    <button class="btn primary" id="sp-otra">Intentar de nuevo</button>
+    <button class="btn" id="sp-salir">${raw(icono('logout'))} Cerrar sesión</button>
+  </div></div>`);
+  $('#sp-otra').onclick = () => location.reload();
+  $('#sp-salir').onclick = () => D.logout();
+}
+/* Último perfil leído. Solo decide qué se muestra cuando Firebase no responde;
+   los permisos reales los aplican las reglas de Firestore. */
+const CLAVE_PERFIL = 'tq-perfil';
+function perfilGuardado(uid) {
+  try { const p = JSON.parse(localStorage.getItem(CLAVE_PERFIL)); return p?.id === uid ? p : null; } catch (e) { return null; }
+}
 function pantallaSinAcceso(motivo) {
   root.innerHTML = String(html`
   <div class="splash"><div class="card card-pad stack" style="max-width:440px;margin:16px">
@@ -167,17 +185,33 @@ async function iniciarConsecutivo() {
 }
 
 /* ---------- Ciclo de sesión ---------- */
+let ultimoAviso = 0;
+D.alUsarCopia(e => {
+  if (Date.now() - ultimoAviso < 60000) return;
+  ultimoAviso = Date.now();
+  toast(e.code === 'resource-exhausted'
+    ? 'Se agotó la cuota diaria de Firebase. Ves los últimos datos guardados en este equipo y no podrás guardar cambios hasta que se renueve (2-3 a.m. en Colombia).'
+    : 'Firebase no responde. Ves los últimos datos guardados en este equipo.', 'err');
+});
 D.onAuth(async user => {
   S.user = user; S.perfil = null; S.cotizaciones = S.pedidos = S.clientes = S.usuarios = null; S.borrador = null;
-  if (!user) { pantallaLogin(); return; }
+  if (!user) {
+    try { localStorage.removeItem(CLAVE_PERFIL); localStorage.removeItem('tq-empresa'); } catch (e) {}
+    S.refs = S.empresa = null; D.cambiarDueno(null);
+    pantallaLogin(); return;
+  }
   root.innerHTML = '<div class="splash"><div class="spinner" aria-label="Cargando"></div></div>';
   try {
     S.perfil = await D.perfil(user.uid);
+    try { if (S.perfil) localStorage.setItem(CLAVE_PERFIL, JSON.stringify(S.perfil)); } catch (e) {}
   } catch (e) {
-    toast(D.mensajeError(e), 'err');
+    console.error(e);
+    S.perfil = e.code === 'permission-denied' ? null : perfilGuardado(user.uid);
+    if (!S.perfil) return pantallaSinPerfil(e);
   }
   if (!S.perfil) return pantallaSinAcceso('sin-perfil');
   if (S.perfil.activo === false) return pantallaSinAcceso('inactivo');
+  await D.cambiarDueno(`${user.uid}|${S.perfil.rol}`); // la copia de un vendedor no sirve para un administrador
   await Promise.all([empresa(), refs().catch(e => console.warn('referencias:', e)), usuarios().catch(() => {})]);
   shell();
   navegar();

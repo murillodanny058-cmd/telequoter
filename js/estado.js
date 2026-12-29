@@ -33,13 +33,29 @@ export async function refs(forzar = false) {
   return S.refs;
 }
 export async function empresa(forzar = false) {
-  if (!S.empresa || forzar) S.empresa = (await D.leerEmpresa().catch(() => null)) || {};
+  if (!S.empresa || forzar) {
+    try {
+      S.empresa = (await D.leerEmpresa()) || {};
+      localStorage.setItem('tq-empresa', JSON.stringify(S.empresa));
+    } catch (e) {
+      // Sin red o sin cuota: el PDF sigue saliendo con los últimos datos de la empresa
+      try { S.empresa ??= JSON.parse(localStorage.getItem('tq-empresa')); } catch (e2) {}
+      S.empresa ??= {};
+    }
+  }
   return S.empresa;
 }
 /** Mapa uid → nombre (solo administradores pueden leer todos los perfiles). */
 export async function usuarios(forzar = false) {
   if (!S.esAdmin) return [];
-  if (!S.usuarios || forzar) S.usuarios = await D.listarUsuarios();
+  if (!S.usuarios || forzar) {
+    try { S.usuarios = await D.listarUsuarios(); }
+    catch (e) {
+      // Los nombres son un detalle: si fallan, las cotizaciones se muestran igual
+      if (forzar) throw e;
+      return [];
+    }
+  }
   return S.usuarios;
 }
 export function nombreUsuario(uid, cot) {

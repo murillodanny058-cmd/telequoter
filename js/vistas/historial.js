@@ -91,7 +91,7 @@ export function abrirDetalle(id, tab = 'resumen') {
       </div>
       ${t === 'resumen' ? html`
         <div class="stack">
-          <div class="row"><span class="chip ${e.c}"><span class="dot"></span>${e.l}</span><span class="chip">${TIPOS[c.tipo] || 'Cableado'}</span><span class="faint" style="font-size:12px">Creada ${fechaCorta(c.creado_ms)}${c.actualizado_ms ? ' · editada ' + fechaCorta(c.actualizado_ms) : ''}</span></div>
+          <div class="row"><span class="chip ${e.c}"><span class="dot"></span>${e.l}</span><span class="chip">${TIPOS[c.tipo] || 'Cableado'}</span><span class="faint" style="font-size:12px">Creada ${fechaCorta(c.creado_ms)}${c.actualizado_ms > c.creado_ms ? ' · editada ' + fechaCorta(c.actualizado_ms) : ''}</span></div>
           ${c.pedidoId ? html`<div class="alert ok">${raw(icono('box'))}<div style="flex:1"><b>Convertida en pedido ${c.pedidoConsec}</b><span>Ya no se puede editar ni eliminar. Para hacer cambios, duplícala.</span></div><button class="btn sm" data-acc="verped">Ver pedido</button></div>` : ''}
           <div class="grid g2">
             <div><div class="section-title" style="margin-bottom:4px">Cliente</div><b>${c.empresa || '—'}</b><div class="muted">${[c.nit && 'NIT ' + c.nit, c.resp, c.tel, c.ciudad].filter(x => x && x !== '—').join(' · ')}</div></div>
