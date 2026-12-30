@@ -217,6 +217,16 @@ export function producto(ref) {
     unit: v?.unit || b?.unit || 'und'
   };
 }
+/** Stock con el que empieza cada referencia mientras nadie la cuente: 50, o 1000 si se mide en metros.
+ *  Se calcula aquí en vez de guardarse, para no gastar una escritura por cada referencia del catálogo.
+ *  null = no lleva stock (servicios, o ítems que no están en el catálogo). */
+export function stockInicial(ref) {
+  const v = vivos[ref], b = base[ref];
+  if ((!v && !b) || (v?.subcat || b?.subcat) === 'mano_obra') return null;
+  const u = String(v?.unit || b?.unit || 'und').trim().toLowerCase();
+  if (/^(fusi[oó]n|global|punto|servicio)/.test(u)) return null;
+  return /^(m|mt|mts|ml|metros?)\.?$/.test(u) ? 1000 : 50;
+}
 /** Lista para el buscador: base + referencias propias del administrador. */
 export function todosLosProductos() {
   const m = { ...base };

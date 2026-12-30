@@ -1,5 +1,6 @@
 /* Vista: cotizador (crear y editar cotizaciones) */
 import * as D from '../datos.js';
+import { celda, llenar } from './stock.js';
 import { S, clientes, cotizaciones } from '../estado.js';
 import { SOLUCIONES, INFRA, calcular, calcularInfra, validar, resumenEjecutivo, sugerirRuijie } from '../calculos.js';
 import { todosLosProductos, producto } from '../catalogo.js';
@@ -212,12 +213,13 @@ function dibujarItems() {
   const hayGrupos = B.items.some(i => i.grupo);
   const filas = B.items.map((it, i) => {
     let cab = '';
-    if (hayGrupos && (it.grupo || '') !== grupo) { grupo = it.grupo || ''; cab = `<tr class="grupo"><td colspan="8">${esc(grupo || 'Materiales principales')}</td></tr>`; }
+    if (hayGrupos && (it.grupo || '') !== grupo) { grupo = it.grupo || ''; cab = `<tr class="grupo"><td colspan="9">${esc(grupo || 'Materiales principales')}</td></tr>`; }
     const pv = precioVenta(it);
     return cab + `<tr data-i="${i}">
       <td class="ref">${esc(it.ref || '—')}</td>
       <td class="desc"><input data-k="desc" value="${esc(it.desc)}" aria-label="Descripción"></td>
       <td class="num"><input class="cell qty" data-k="qty" type="number" min="0" inputmode="numeric" value="${it.qty}" aria-label="Cantidad"></td>
+      ${celda(it.ref, it.qty)}
       <td class="faint hide-sm">${esc(it.unit)}</td>
       <td class="num"><input class="cell precio" data-k="precio" type="number" min="0" inputmode="numeric" value="${Math.round(it.precio)}" aria-label="Costo unitario"></td>
       <td class="num"><input class="cell mg" data-k="mg" type="number" min="0" inputmode="decimal" value="${it.mg}" aria-label="Utilidad %"></td>
@@ -225,7 +227,8 @@ function dibujarItems() {
       <td><button class="icon-btn danger" data-del aria-label="Quitar ítem">${icono('trash')}</button></td>
     </tr>`;
   }).join('');
-  box.innerHTML = `<div class="table-wrap"><table class="t items"><thead><tr><th>Ref.</th><th>Descripción</th><th class="num">Cant.</th><th class="hide-sm">Und.</th><th class="num">Costo unit.</th><th class="num">Util. %</th><th class="num">Total venta</th><th><span class="sr">Acciones</span></th></tr></thead><tbody>${filas}</tbody></table></div>`;
+  box.innerHTML = `<div class="table-wrap"><table class="t items"><thead><tr><th>Ref.</th><th>Descripción</th><th class="num">Cant.</th><th class="num">Stock</th><th class="hide-sm">Und.</th><th class="num">Costo unit.</th><th class="num">Util. %</th><th class="num">Total venta</th><th><span class="sr">Acciones</span></th></tr></thead><tbody>${filas}</tbody></table></div>`;
+  llenar(box);
   dibujarResumen();
   dibujarRuijie();
 }
@@ -365,11 +368,13 @@ function enlazar() {
 
   // Tabla editable (delegación de eventos)
   const items = $('#c-items', cont);
+  const stockPronto = debounce(() => llenar(items), 300);
   items.addEventListener('input', e => {
     const tr = e.target.closest('tr[data-i]'); if (!tr) return;
     const it = B.items[+tr.dataset.i], k = e.target.dataset.k;
     it[k] = k === 'desc' ? e.target.value : Math.max(0, +e.target.value || 0);
     $('[data-pv]', tr).textContent = cop(precioVenta(it) * it.qty);
+    if (k === 'qty') { $('[data-stock]', tr).dataset.necesita = it.qty; stockPronto(); }
     persistir(); dibujarResumen();
   });
   items.addEventListener('click', e => {

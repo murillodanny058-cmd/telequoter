@@ -2,6 +2,7 @@
 import * as D from '../datos.js';
 import { S, refs, usuarios, empresa } from '../estado.js';
 import { BASE, CATEGORIAS, SUBCATS, UNIDADES, todosLosProductos, tienePrecioPropio } from '../catalogo.js';
+import { pestana as pStock } from './stock.js';
 import { $, $$, esc, html, raw, icono, cop, coincide, debounce, toast, confirmar, abrirDialogo, fechaCorta } from '../util.js';
 
 let cont, tab = 'catalogo', fc = { q: '', cat: '', sub: '' };
@@ -14,7 +15,7 @@ export async function render(el, [t]) {
   <div class="page">
     <div class="page-head"><div><h1>Administración</h1><p>Precios, usuarios y datos que aparecen en el PDF.</p></div></div>
     <div class="seg" role="tablist" style="margin-bottom:16px">
-      ${[['catalogo', 'Catálogo de precios'], ['usuarios', 'Usuarios'], ['empresa', 'Empresa y numeración']].map(([k, l]) => html`<button role="tab" data-t="${k}" aria-pressed="${tab === k}">${l}</button>`)}
+      ${[['catalogo', 'Catálogo de precios'], ['stock', 'Stock'], ['usuarios', 'Usuarios'], ['empresa', 'Empresa y numeración']].map(([k, l]) => html`<button role="tab" data-t="${k}" aria-pressed="${tab === k}">${l}</button>`)}
     </div>
     <div id="a-body"></div>
   </div>`);
@@ -24,7 +25,7 @@ export async function render(el, [t]) {
 function pintar() {
   const b = $('#a-body', cont);
   b.innerHTML = '<div class="card"><div class="empty"><div class="spinner" style="margin:auto"></div></div></div>';
-  ({ catalogo, usuarios: pUsuarios, empresa: pEmpresa })[tab](b).catch(e => { b.innerHTML = `<div class="card card-pad">${esc(D.mensajeError(e))}</div>`; });
+  ({ catalogo, stock: pStock, usuarios: pUsuarios, empresa: pEmpresa })[tab](b).catch(e => { b.innerHTML = `<div class="card card-pad">${esc(D.mensajeError(e))}</div>`; });
 }
 
 /* ================== CATÁLOGO ================== */

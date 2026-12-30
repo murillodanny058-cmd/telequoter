@@ -1,5 +1,6 @@
 /* Vista: lista de cotizaciones con filtros, detalle y seguimiento */
 import * as D from '../datos.js';
+import { celda, llenar } from './stock.js';
 import { S, cotizaciones, usuarios, nombreUsuario, ESTADOS, estadoDe, TIPOS } from '../estado.js';
 import { generarPDF } from '../pdf.js';
 import { duplicar } from './cotizador.js';
@@ -98,8 +99,8 @@ export function abrirDetalle(id, tab = 'resumen') {
             <div><div class="section-title" style="margin-bottom:4px">Proyecto</div><b>${c.cliente || '—'}</b><div class="muted">${c.titulo || ''} · Asesor: ${c.vendedor || nombreUsuario(c.uid, c)}</div></div>
           </div>
           <div class="card" style="box-shadow:none"><div class="table-wrap" style="max-height:320px;overflow:auto"><table class="t">
-            <thead><tr><th>Ref.</th><th>Descripción</th><th class="num">Cant.</th><th class="num">Total</th></tr></thead>
-            <tbody>${(c.items || []).map(i => html`<tr><td class="mono" style="color:var(--brand)">${i.ref || '—'}</td><td>${i.desc}</td><td class="num">${i.qty}</td><td class="num">${cop(precioVenta(i) * (+i.qty || 0))}</td></tr>`)}</tbody>
+            <thead><tr><th>Ref.</th><th>Descripción</th><th class="num">Cant.</th>${c.pedidoId ? '' : html`<th class="num">Stock</th>`}<th class="num">Total</th></tr></thead>
+            <tbody>${(c.items || []).map(i => html`<tr><td class="mono" style="color:var(--brand)">${i.ref || '—'}</td><td>${i.desc}</td><td class="num">${i.qty}</td>${c.pedidoId ? '' : celda(i.ref, i.qty)}<td class="num">${cop(precioVenta(i) * (+i.qty || 0))}</td></tr>`)}</tbody>
           </table></div></div>
           <div class="row" style="justify-content:flex-end;gap:24px;font-size:13px"><span class="muted">Subtotal <b style="color:var(--text)">${cop(c.subtotal)}</b></span><span class="muted">IVA <b style="color:var(--text)">${cop(c.iva)}</b></span><span style="font-size:17px;font-weight:700">${cop(c.total)}</span></div>
           <div class="dlg-actions" style="justify-content:space-between">
@@ -125,6 +126,7 @@ export function abrirDetalle(id, tab = 'resumen') {
             ${(c.seguimientos || []).length ? '' : html`<div class="empty">${raw(icono('chat'))}<div>Sin seguimientos todavía.</div></div>`}
           </div>
         </div>`}`);
+    llenar(body);
     $$('[data-tab]', body).forEach(b => b.onclick = () => pintar(b.dataset.tab));
     $$('[data-est]', body).forEach(b => b.onclick = () => registrar(b.dataset.est, ''));
     const acc = a => $(`[data-acc="${a}"]`, body);

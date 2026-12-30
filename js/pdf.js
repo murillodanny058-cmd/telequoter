@@ -19,6 +19,13 @@ function esperarLib() {
   });
 }
 
+/* Documentos de un pedido. `clase` llega en c.clase (ver documentoPDF en vistas/pedidos.js) */
+const CLASES = {
+  entrega:    { t: 'REMISIÓN DE ENTREGA', notas: 'NOTAS DE LA ENTREGA', firma: 'Recibí a satisfacción', sinPrecios: true, pie: 'Documento de entrega de materiales.' },
+  factura:    { t: 'FACTURA (CONTROL INTERNO)', notas: 'NOTAS', firma: 'Recibido por', pie: 'Documento de control interno. No es una factura electrónica ni la reemplaza. Precios en pesos colombianos.' },
+  devolucion: { t: 'NOTA DE DEVOLUCIÓN', notas: 'MOTIVO DE LA DEVOLUCIÓN', firma: 'Entregado por el cliente', pie: 'Documento de control interno. Precios en pesos colombianos.' }
+};
+
 /** c: documento de cotización o de pedido (mismo formato que se guarda en Firestore). */
 export async function generarPDF(c, { descargar = true } = {}) {
   const jsPDF = await esperarLib();
@@ -27,6 +34,7 @@ export async function generarPDF(c, { descargar = true } = {}) {
   const E = S.empresa || {};
   const items = c.items || [];
   const esPedido = !!c.cotizacionId;
+  const K = CLASES[c.clase] || null, sinPrecios = !!K?.sinPrecios;
   const tot = totales(items);
 
   /* ---- Encabezado ---- */
@@ -40,12 +48,12 @@ export async function generarPDF(c, { descargar = true } = {}) {
   if (contacto) doc.text(t(contacto), M, 27);
 
   doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(...ROJO);
-  doc.text(esPedido ? 'PEDIDO' : 'COTIZACIÓN', W - M, 13, { align: 'right' });
+  doc.text(K?.t || (esPedido ? 'PEDIDO' : 'COTIZACIÓN'), W - M, 13, { align: 'right' });
   doc.setFontSize(16); doc.setTextColor(...TXT);
   doc.text(t(c.consec || 'Borrador'), W - M, 20, { align: 'right' });
   doc.setFont('helvetica', 'normal'); doc.setFontSize(8.2); doc.setTextColor(...GRIS);
   doc.text(t(`Fecha: ${esPedido ? fechaCorta(c.creado_ms) : c.fechaStr || c.fecha_str || ''}`), W - M, 25, { align: 'right' });
-  doc.text(t(esPedido ? `Cotización: ${c.cotConsec || '—'}` : `Vigencia: ${c.vigencia || 30} días`), W - M, 29.5, { align: 'right' });
+  doc.text(t(K ? `Pedido: ${c.pedConsec}` : esPedido ? `Cotización: ${c.cotConsec || '—'}` : `Vigencia: ${c.vigencia || 30} días`), W - M, 29.5, { align: 'right' });
 
   doc.setDrawColor(...LINEA); doc.setLineWidth(0.3); doc.line(M, 34, W - M, 34);
 
@@ -64,7 +72,7 @@ export async function generarPDF(c, { descargar = true } = {}) {
     return yy;
   };
   const y1 = bloque(M, 'CLIENTE', [['', c.empresa], ['NIT', c.nit], ['Contacto', c.resp], ['Teléfono', c.tel], ['Dirección', [c.dir, c.ciudad].filter(x => x && x !== '—').join(', ')]]);
-  const y2 = bloque(col2, 'PROYECTO', [['', c.cliente], ['Solución', c.titulo], ['Asesor', c.vendedor], ...(esPedido ? [['Orden de compra', c.ordenCompra], ['Entrega', c.entrega && fechaLarga(c.entrega)]] : [])]);
+  const y2 = bloque(col2, 'PROYECTO', [['', c.cliente], ['Solución', c.titulo], ['Asesor', c.vendedor], ...(esPedido ? [['Orden de compra', c.ordenCompra], ...(K ? c.datos || [] : [['Entrega', c.entrega && fechaLarga(c.entrega)], ['Llegada estimada del material', c.llegada && fechaLarga(c.llegada)], ['Tipo de entrega', c.tipoEntregaTxt]])] : [])]);
   y = Math.max(y1, y2) + 3;
 
   /* ---- Resumen ejecutivo ---- */
@@ -87,13 +95,13 @@ export async function generarPDF(c, { descargar = true } = {}) {
     const g = it.grupo || '';
     if (g !== grupo && items.some(x => (x.grupo || '') !== '')) {
       grupo = g;
-      cuerpo.push([{ content: t(g || 'Materiales principales').toUpperCase(), colSpan: 6, styles: { fillColor: [240, 239, 235], textColor: GRIS, fontStyle: 'bold', fontSize: 6.8, cellPadding: { top: 2, bottom: 2, left: 2.5 } } }]);
+      cuerpo.push([{ content: t(g || 'Materiales principales').toUpperCase(), colSpan: sinPrecios ? 4 : 6, styles: { fillColor: [240, 239, 235], textColor: GRIS, fontStyle: 'bold', fontSize: 6.8, cellPadding: { top: 2, bottom: 2, left: 2.5 } } }]);
     }
     const pv = precioVenta(it);
-    cuerpo.push([t(it.ref || '—'), t(it.desc || ''), String(it.qty ?? 1), t(it.unit || 'und'), m(pv), m(pv * (+it.qty || 0))]);
+    cuerpo.push([t(it.ref || '—'), t(it.desc || ''), String(it.qty ?? 1), t(it.unit || 'und'), ...(sinPrecios ? [] : [m(pv), m(pv * (+it.qty || 0))])]);
   });
   doc.autoTable({
-    startY: y, head: [['Referencia', 'Descripción', 'Cant.', 'Und.', 'Valor unit.', 'Total']], body: cuerpo,
+    startY: y, head: [['Referencia', 'Descripción', 'Cant.', 'Und.', ...(sinPrecios ? [] : ['Valor unit.', 'Total'])]], body: cuerpo,
     margin: { left: M, right: M, top: 16, bottom: 18 }, tableWidth: ancho,
     styles: { font: 'helvetica', fontSize: 7.8, cellPadding: 2.4, textColor: TXT, lineColor: LINEA, lineWidth: { bottom: 0.2 }, valign: 'middle', overflow: 'linebreak' },
     headStyles: { fillColor: TXT, textColor: 255, fontStyle: 'bold', fontSize: 7.4, lineWidth: 0 },
@@ -110,6 +118,7 @@ export async function generarPDF(c, { descargar = true } = {}) {
 
   /* ---- Totales ---- */
   const nuevaPag = h => { if (y + h > H - 22) { doc.addPage(); y = 18; } };
+  if (!sinPrecios) {
   nuevaPag(26);
   const tx = W - M - 70;
   const fila = (k, v, fuerte) => {
@@ -120,6 +129,7 @@ export async function generarPDF(c, { descargar = true } = {}) {
   fila('IVA 19%', m(tot.iva));
   doc.setDrawColor(...TXT); doc.setLineWidth(0.4); doc.line(tx, y - 2.2, W - M, y - 2.2); y += 2;
   fila('TOTAL', m(tot.total), true);
+  }
   y += 4;
 
   /* ---- Observaciones ---- */
@@ -132,9 +142,9 @@ export async function generarPDF(c, { descargar = true } = {}) {
     l.forEach(li => { nuevaPag(4); doc.text(li, M, y); y += 3.8; });
     y += 4;
   };
-  if (esPedido) texto('NOTAS DEL PEDIDO', c.notas);
+  if (esPedido) texto(K?.notas || 'NOTAS DEL PEDIDO', c.notas);
   else texto('RECOMENDACIONES TÉCNICAS', c.rec);
-  texto('CONDICIONES COMERCIALES', c.obs || E.condiciones);
+  if (!K) texto('CONDICIONES COMERCIALES', c.obs || E.condiciones);
 
   /* ---- Firmas ---- */
   nuevaPag(34);
@@ -143,7 +153,7 @@ export async function generarPDF(c, { descargar = true } = {}) {
   doc.setDrawColor(150, 150, 145); doc.setLineWidth(0.3);
   doc.line(M, y, M + fw, y); doc.line(col2, y, col2 + fw, y);
   doc.setFont('helvetica', 'bold'); doc.setFontSize(8); doc.setTextColor(...TXT);
-  doc.text('Aceptación del cliente', M, y + 4.5); doc.text(t(c.vendedor || 'Asesor comercial'), col2, y + 4.5);
+  doc.text(K?.firma || 'Aceptación del cliente', M, y + 4.5); doc.text(t(c.vendedor || 'Asesor comercial'), col2, y + 4.5);
   doc.setFont('helvetica', 'normal'); doc.setFontSize(7.4); doc.setTextColor(...GRIS);
   doc.text(t(c.resp && c.resp !== '—' ? c.resp : 'Nombre, firma y sello'), M, y + 8.5);
   doc.text(t(E.nombre || 'Asesor comercial'), col2, y + 8.5);
@@ -154,7 +164,7 @@ export async function generarPDF(c, { descargar = true } = {}) {
     doc.setPage(i);
     doc.setDrawColor(...LINEA); doc.setLineWidth(0.3); doc.line(M, H - 13, W - M, H - 13);
     doc.setFont('helvetica', 'normal'); doc.setFontSize(7); doc.setTextColor(...GRIS);
-    doc.text(t(esPedido ? 'Precios en pesos colombianos.' : `Precios en pesos colombianos. Válida por ${c.vigencia || 30} días desde su emisión, sujeta a disponibilidad de inventario.`), M, H - 8.5);
+    doc.text(t(K ? K.pie : esPedido ? 'Precios en pesos colombianos.' : `Precios en pesos colombianos. Válida por ${c.vigencia || 30} días desde su emisión, sujeta a disponibilidad de inventario.`), M, H - 8.5);
     doc.text(`${i} / ${n}`, W - M, H - 8.5, { align: 'right' });
   }
 
