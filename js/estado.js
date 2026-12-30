@@ -76,7 +76,9 @@ export const estadoDe = c => ESTADOS[c?.estado] ? c.estado : 'borrador';
 export const ESTADOS_PEDIDO = {
   pendiente:  { l: 'Pendiente',  c: 'amber' },
   en_proceso: { l: 'En proceso', c: 'blue' },
+  parcial:    { l: 'Entrega parcial', c: 'violet' },
   entregado:  { l: 'Entregado',  c: 'green' },
+  devuelto:   { l: 'Devuelto',   c: '' },
   cancelado:  { l: 'Cancelado',  c: 'red' }
 };
 export const TIPOS = { cable: 'Cableado', fibra: 'Fibra óptica', cctv: 'CCTV' };

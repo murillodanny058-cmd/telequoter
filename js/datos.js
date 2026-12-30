@@ -8,9 +8,12 @@
      referencias/{id}    → { ref, desc, descripcion, precio, unit, subcat, categoria }
      config/empresa      → datos de la empresa que emite las cotizaciones
      config/consecutivo  → { ultimo: n }  (numeración global COT-xxx)
-     config/consecutivoPedidos → { ultimo: n }  (numeración global PED-xxx) */
+     config/consecutivoPedidos → { ultimo: n }  (numeración global PED-xxx)
+     config/consecutivoEntregas, consecutivoFacturas, consecutivoDevoluciones → igual, para ENT, FAC y DEV
+   Las entregas, facturas y devoluciones se guardan dentro del pedido: ver ordenes.js */
 
 import * as M from './almacen.js';
+import * as O from './ordenes.js';
 export { alUsarCopia, cambiarDueno, vencer } from './almacen.js';
 
 const V = '10.12.2';
@@ -101,7 +104,7 @@ const errorApp = m => Object.assign(new Error(m), { code: 'app' });
 /** Convierte una cotización en pedido. En una sola transacción copia la cotización guardada,
  *  asigna el número PED y marca la cotización como ganada.
  *  `totalVisto` es el total que la persona confirmó: si otro usuario lo cambió, no se convierte. */
-export async function convertirEnPedido(cotId, { totalVisto, ordenCompra, entrega, notas, autor, fechaStr }) {
+export async function convertirEnPedido(cotId, { totalVisto, ordenCompra, entrega, tipoEntrega, notas, autor, fechaStr }) {
   const cotRef = ref('cotizaciones', cotId), pedRef = ref('pedidos', cotId), nRef = ref('config', 'consecutivoPedidos');
   const r = await F.runTransaction(db, async tx => {
     const s = await tx.get(cotRef);
@@ -117,7 +120,7 @@ export async function convertirEnPedido(cotId, { totalVisto, ordenCompra, entreg
     const { seguimientos = [], actualizado_ms, estado, ...copia } = c;
     const pedido = limpio({
       ...copia, id: cotId, consec, cotizacionId: cotId, cotConsec: c.consec || '', estado: 'pendiente',
-      ordenCompra, entrega, notas, creado_ms: ahora, creadoPor: uid,
+      ordenCompra, entrega, tipoEntrega, notas, creado_ms: ahora, creadoPor: uid,
       movimientos: [{ fecha: ahora, fechaStr, autor, uid, estado: 'pendiente' }]
     });
     const cambios = limpio({
@@ -149,6 +152,57 @@ export async function obtenerPedido(id) {
 /** Cambia datos del pedido y agrega el movimiento sin pisar los de otros usuarios. */
 export const actualizarPedido = (id, datos, movimiento) =>
   F.updateDoc(ref('pedidos', id), { ...limpio({ ...datos, actualizado_ms: Date.now() }), movimientos: F.arrayUnion(limpio(movimiento)) });
+
+
+/* Lee el pedido, aplica `fn(pedido, tx)` → { datos, mov } y guarda, todo en una transacción:
+   si dos personas registran a la vez, la segunda se valida contra lo que dejó la primera. */
+async function cambiarPedido(id, { autor, fechaStr }, fn) {
+  const pRef = ref('pedidos', id);
+  return F.runTransaction(db, async tx => {
+    const s = await tx.get(pRef);
+    if (!s.exists()) throw errorApp('Este pedido ya no existe.');
+    const p = conId(s), ahora = Date.now();
+    const firma = { fecha: ahora, fechaStr, autor, uid: auth.currentUser.uid };
+    const { datos, mov } = await fn(p, tx, firma);
+    const cambios = limpio({ ...datos, actualizado_ms: ahora, movimientos: [...(p.movimientos || []), { ...firma, ...mov }] });
+    cambios.estado = O.estadoSegun({ ...p, ...cambios });
+    tx.update(pRef, cambios);
+    return { ...p, ...cambios };
+  });
+}
+/** Registra una entrega, factura o devolución (`tipo`) y le asigna su número. Devuelve { pedido, num }. */
+export async function registrarDocumento(id, tipo, { autor, fechaStr, envio, ...entrada }) {
+  const T = O.DOCS[tipo], nRef = ref('config', T.contador);
+  let num;
+  const pedido = await cambiarPedido(id, { autor, fechaStr }, async (p, tx, firma) => {
+    const cuerpo = O.armar(p, tipo, entrada);
+    const k = await tx.get(nRef);
+    const n = k.exists() ? (k.data().ultimo || 0) + 1 : 1;
+    num = `${T.pre}-${String(n).padStart(3, '0')}`;
+    tx.set(nRef, { ultimo: n });
+    const datos = { [T.lista]: [...(p[T.lista] || []), { num, n, ...firma, ...cuerpo }] };
+    if (tipo === 'entrega') datos.envios = { ...(p.envios || {}), [num]: envio };
+    return { datos, mov: { comentario: `${T.l} ${num} registrada` } };
+  });
+  return { pedido, num };
+}
+/** Anula una entrega o factura. Queda en el historial y sus cantidades vuelven a estar pendientes. */
+export const anularDocumento = (id, num, { motivo, ...quien }) => cambiarPedido(id, quien, async (p, tx, firma) => {
+  const no = O.impideAnular(p, num);
+  if (no) throw errorApp(no);
+  return { datos: { anulaciones: [...(p.anulaciones || []), { num, motivo, ...firma }] }, mov: { comentario: `${num} anulada${motivo ? ': ' + motivo : ''}` } };
+});
+/** Cambia el tipo de entrega o los datos de envío de una entrega ya registrada. */
+export const editarEnvio = (id, num, envio, quien) => cambiarPedido(id, quien, async p => {
+  if (O.anulacion(p, num)) throw errorApp(`${num} está anulada.`);
+  return { datos: { envios: { ...(p.envios || {}), [num]: envio } }, mov: { comentario: `${num}: ${O.TIPOS_ENTREGA[envio.tipo].l}` } };
+});
+/** Estados que se eligen a mano. Los demás salen de las entregas y devoluciones. */
+export const cambiarEstadoPedido = (id, estado, quien) => cambiarPedido(id, quien, async p => {
+  const no = estado === 'cancelado' ? O.impideCancelar(p) : '';
+  if (no) throw errorApp(no);
+  return { datos: { estado }, mov: { estado } };
+});
 
 /* ---------- Clientes ---------- */
 export async function listarClientes() {

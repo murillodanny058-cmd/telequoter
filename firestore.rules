@@ -80,7 +80,26 @@ service cloud.firestore {
         return get(/databases/$(database)/documents/cotizaciones/$(id)).data;
       }
       function estadoValido() {
-        return request.resource.data.estado in ['pendiente', 'en_proceso', 'entregado', 'cancelado'];
+        return request.resource.data.estado in ['pendiente', 'en_proceso', 'parcial', 'entregado', 'devuelto', 'cancelado'];
+      }
+      // Entregas, facturas, devoluciones y anulaciones: se agrega una a la vez, al final.
+      // Lo ya registrado no se cambia ni se borra.
+      function soloAgrega(campo) {
+        let antes = resource.data.get(campo, []);
+        let ahora = request.resource.data.get(campo, []);
+        return ahora == antes
+          || (ahora.size() == antes.size() + 1
+            && (antes.size() == 0 || ahora[0:antes.size()] == antes)
+            && ahora[antes.size()].uid == request.auth.uid);
+      }
+      // El documento nuevo lleva el siguiente número del contador, que avanza en la misma operación.
+      function numerado(campo, contador) {
+        let ruta = /databases/$(database)/documents/config/$(contador);
+        let antes = resource.data.get(campo, []);
+        let ahora = request.resource.data.get(campo, []);
+        return ahora == antes
+          || (ahora[antes.size()].n == getAfter(ruta).data.ultimo
+            && (!exists(ruta) || get(ruta).data.ultimo < ahora[antes.size()].n));
       }
       allow read: if esAdmin()
         || (esEquipo() && resource.data.uid == request.auth.uid);
@@ -96,7 +115,12 @@ service cloud.firestore {
           || (esEquipo() && resource.data.uid == request.auth.uid))
         && estadoValido()
         && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['estado', 'ordenCompra', 'entrega', 'notas', 'movimientos', 'actualizado_ms']);
+          .hasOnly(['estado', 'ordenCompra', 'entrega', 'tipoEntrega', 'notas', 'movimientos', 'actualizado_ms',
+            'entregas', 'envios', 'facturas', 'devoluciones', 'anulaciones'])
+        && soloAgrega('entregas') && numerado('entregas', 'consecutivoEntregas')
+        && soloAgrega('facturas') && numerado('facturas', 'consecutivoFacturas')
+        && soloAgrega('devoluciones') && numerado('devoluciones', 'consecutivoDevoluciones')
+        && soloAgrega('anulaciones');
     }
 
     // CLIENTES: directorio compartido. El vendedor crea y edita, y borra solo los que creó.
@@ -129,13 +153,16 @@ service cloud.firestore {
       allow delete: if esAdmin();
     }
 
-    // Número del último pedido: empieza en 1 y avanza de uno en uno.
-    match /config/consecutivoPedidos {
-      allow read: if esEquipo();
-      allow create: if esEquipo() && request.resource.data.ultimo == 1;
-      allow update: if (esAdmin() && request.resource.data.ultimo is int)
-        || (esEquipo() && request.resource.data.ultimo == resource.data.ultimo + 1);
-      allow delete: if esAdmin();
+    // Número del último pedido, entrega, factura y devolución: empiezan en 1 y avanzan de uno en uno.
+    match /config/{contador} {
+      function esContador() {
+        return contador in ['consecutivoPedidos', 'consecutivoEntregas', 'consecutivoFacturas', 'consecutivoDevoluciones'];
+      }
+      allow read: if esContador() && esEquipo();
+      allow create: if esContador() && esEquipo() && request.resource.data.ultimo == 1;
+      allow update: if esContador() && ((esAdmin() && request.resource.data.ultimo is int)
+        || (esEquipo() && request.resource.data.ultimo == resource.data.ultimo + 1));
+      allow delete: if esContador() && esAdmin();
     }
 
     // Todo lo que no aparece arriba queda cerrado.

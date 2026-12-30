@@ -14,6 +14,7 @@ js/datos.js           Toda la comunicación con Firebase
 js/almacen.js         Copia local de las colecciones, para gastar menos lecturas
 js/estado.js          Sesión y datos en memoria
 js/catalogo.js        Catálogo base de productos y precios
+js/ordenes.js         Entregas, facturas y devoluciones de un pedido (funciones puras)
 js/calculos.js        Motor de cálculo, validación técnica y sugerencias (funciones puras)
 js/pdf.js             PDF de la cotización
 js/util.js            Utilidades: escapado HTML, formato COP, diálogos, avisos, iconos
@@ -35,8 +36,22 @@ Los datos existentes (`cotizaciones`, `clientes`, `referencias`, `usuarios`) son
 Cuando el cliente acepta, abre la cotización y pulsa **Convertir en pedido**. Se crea un pedido con su propio número (`PED-001`, `PED-002`…) y una copia de los materiales y precios, y la cotización queda como **Ganada**.
 
 - Cada cotización genera un solo pedido. Después de convertirla no se puede editar ni eliminar; para hacer cambios, duplícala.
-- En **Pedidos** se registra el avance (pendiente, en proceso, entregado o cancelado), la orden de compra y la fecha de entrega. Los pedidos no se eliminan: se cancelan.
+- En **Pedidos** se registra la orden de compra, la fecha y el tipo de entrega. Los pedidos no se eliminan: se cancelan.
 - Los pedidos se guardan en la colección `pedidos`. Si `firestore.rules` no está publicado con esa sección, convertir muestra "No tienes permiso para esta acción".
+
+### Entregas, facturas y devoluciones
+
+El pedido funciona como la orden de venta. Desde su detalle:
+
+1. **Registrar entrega** (`ENT-001`), total o parcial. Cada entrega tiene su tipo: reclama en almacén, despacho local o remesa. El tipo y los datos de envío se pueden cambiar después.
+2. **Facturar** (`FAC-001`), total o parcial. Solo se factura lo entregado. Es un registro de control interno, no una factura electrónica.
+3. **Devolución** (`DEV-001`), total o parcial, desde el pedido o desde una factura. Lo ya facturado se descuenta del saldo de la factura. Con **Enviar reemplazo**, las unidades vuelven a quedar pendientes por entregar.
+
+- El estado del pedido (entrega parcial, entregado, devuelto) se calcula solo con esas cantidades.
+- Las entregas y facturas no se editan ni se borran: se anulan con un motivo y quedan en el historial. Una entrega facturada o una factura con devoluciones no se puede anular.
+- Todo se guarda dentro del documento del pedido, así que abrirlo no gasta más lecturas. Los números salen de `config/consecutivoEntregas`, `consecutivoFacturas` y `consecutivoDevoluciones`.
+- Las reglas impiden cambiar o borrar lo registrado y repetir números. Los topes de cantidades los comprueba la aplicación, no las reglas.
+- Requiere publicar el `firestore.rules` de esta versión. Sin él, estas acciones muestran "No tienes permiso para esta acción"; lo demás sigue funcionando.
 
 ## Lecturas de Firestore
 
