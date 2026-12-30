@@ -72,7 +72,7 @@ export async function generarPDF(c, { descargar = true } = {}) {
     return yy;
   };
   const y1 = bloque(M, 'CLIENTE', [['', c.empresa], ['NIT', c.nit], ['Contacto', c.resp], ['Teléfono', c.tel], ['Dirección', [c.dir, c.ciudad].filter(x => x && x !== '—').join(', ')]]);
-  const y2 = bloque(col2, 'PROYECTO', [['', c.cliente], ['Solución', c.titulo], ['Asesor', c.vendedor], ...(esPedido ? [['Orden de compra', c.ordenCompra], ...(K ? c.datos || [] : [['Entrega', c.entrega && fechaLarga(c.entrega)], ['Tipo de entrega', c.tipoEntregaTxt]])] : [])]);
+  const y2 = bloque(col2, 'PROYECTO', [['', c.cliente], ['Solución', c.titulo], ['Asesor', c.vendedor], ...(esPedido ? [['Orden de compra', c.ordenCompra], ...(K ? c.datos || [] : [['Entrega', c.entrega && fechaLarga(c.entrega)], ['Llegada estimada del material', c.llegada && fechaLarga(c.llegada)], ['Tipo de entrega', c.tipoEntregaTxt]])] : [])]);
   y = Math.max(y1, y2) + 3;
 
   /* ---- Resumen ejecutivo ---- */

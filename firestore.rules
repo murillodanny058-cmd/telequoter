@@ -115,8 +115,8 @@ service cloud.firestore {
           || (esEquipo() && resource.data.uid == request.auth.uid))
         && estadoValido()
         && request.resource.data.diff(resource.data).affectedKeys()
-          .hasOnly(['estado', 'ordenCompra', 'entrega', 'tipoEntrega', 'notas', 'movimientos', 'actualizado_ms',
-            'entregas', 'envios', 'facturas', 'devoluciones', 'anulaciones'])
+          .hasOnly(['estado', 'ordenCompra', 'entrega', 'llegada', 'tipoEntrega', 'notas', 'movimientos', 'actualizado_ms',
+            'entregas', 'envios', 'facturas', 'devoluciones', 'anulaciones', 'stock'])
         && soloAgrega('entregas') && numerado('entregas', 'consecutivoEntregas')
         && soloAgrega('facturas') && numerado('facturas', 'consecutivoFacturas')
         && soloAgrega('devoluciones') && numerado('devoluciones', 'consecutivoDevoluciones')
@@ -137,6 +137,30 @@ service cloud.firestore {
     match /referencias/{id} {
       allow read: if esEquipo();
       allow write: if esAdmin();
+    }
+
+    // STOCK: el equipo lo lee. El admin escribe el conteo y las entradas.
+    // El vendedor solo lo mueve en la misma operación que cambia un pedido suyo, y no toca ni el conteo ni las entradas.
+    match /existencias/{id} {
+      function conPedido() {
+        let ruta = /databases/$(database)/documents/pedidos/$(request.resource.data.pedido);
+        let ms = request.resource.data.ms;
+        return getAfter(ruta).data.uid == request.auth.uid
+          && getAfter(ruta).data.actualizado_ms == ms
+          && (!exists(ruta) || get(ruta).data.get('actualizado_ms', 0) != ms);
+      }
+      allow read: if esEquipo();
+      allow create: if esAdmin()
+        || (esEquipo() && !request.resource.data.keys().hasAny(['conteo', 'entradas']) && conPedido());
+      allow update: if esAdmin()
+        || (esEquipo() && igual('conteo') && igual('entradas') && igual('ref') && conPedido());
+      allow delete: if esAdmin();
+    }
+
+    // ENTRADAS de proveedores: solo el admin. Quedan como historial: no se cambian ni se borran.
+    match /entradas/{id} {
+      allow read: if esAdmin();
+      allow create: if esAdmin() && request.resource.data.uid == request.auth.uid;
     }
 
     // CONFIGURACIÓN: datos de la empresa y número de la última cotización.

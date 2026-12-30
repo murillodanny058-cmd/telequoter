@@ -5,7 +5,7 @@
    Todo vive dentro del pedido, para no gastar lecturas adicionales:
      entregas[]     { num, n, fecha, autor, uid, notas, lineas: [{ i, q }] }
      facturas[]     { num, n, fecha, autor, uid, notas, refExterna, lineas, subtotal, iva, total }
-     devoluciones[] { num, n, fecha, autor, uid, motivo, reponer, origen, lineas: [{ i, q, f }], subtotal, iva, total }
+     devoluciones[] { num, n, fecha, autor, uid, motivo, reponer, reingresa, origen, lineas: [{ i, q, f }], subtotal, iva, total }
      anulaciones[]  { num, fecha, autor, uid, motivo }
      envios         { 'ENT-001': { tipo, direccion, transportadora, guia, recibe } }  (lo único editable)
    `i` es la posición del material en items[]; `f`, la factura de la que se descuentan esas unidades
@@ -127,7 +127,33 @@ export function armar(p, tipo, { lineas, origen = 'pedido', ...datos }) {
   if (tipo === 'factura') return { notas: datos.notas || '', refExterna: datos.refExterna || '', lineas: l, ...importe(p, l) };
   const rep = repartir(p, l, origen);
   // El valor de la nota es solo lo que ya se había facturado
-  return { motivo: datos.motivo || '', reponer: !!datos.reponer, origen, lineas: rep, ...importe(p, rep.filter(x => x.f)) };
+  return { motivo: datos.motivo || '', reponer: !!datos.reponer, reingresa: datos.reingresa !== false, origen, lineas: rep, ...importe(p, rep.filter(x => x.f)) };
+}
+
+/** Suma cantidades por referencia: { ref: q }. Los ítems sin referencia no llevan stock. */
+export const sumarPorRef = lista => lista.reduce((m, { ref, q }) => { if (ref && ref !== '—') m[ref] = redondo((m[ref] || 0) + q); return m; }, {});
+
+/* Lo que un pedido le quita al stock, por material:
+     comprometido: apartado y sin entregar (nada, si está cancelado)
+     salidas:      lo que salió de bodega menos lo devuelto que volvió a ella
+   Disponible = bodega − comprometido. */
+function consumo(p) {
+  const r = resumen(p), cancelado = p.estado === 'cancelado';
+  const reingreso = r.map(() => 0);
+  (p.devoluciones || []).forEach(d => { if (d.reingresa !== false) d.lineas.forEach(l => { reingreso[l.i] += l.q; }); });
+  const por = f => sumarPorRef(p.items.map((it, i) => ({ ref: it.ref, q: f(r[i], i) })));
+  return { comprometido: por(x => (cancelado ? 0 : x.porEntregar)), salidas: por((x, i) => x.entregado - reingreso[i]) };
+}
+/** Cambios de stock al pasar un pedido de `antes` a `despues`: [{ ref, comprometido, salidas }].
+ *  Un pedido anterior al control de stock (sin p.stock) se cuenta completo la primera vez que cambia. */
+export function cambiosStock(antes, despues) {
+  const vacio = { comprometido: {}, salidas: {} };
+  const a = antes?.stock ? consumo(antes) : vacio, d = consumo(despues);
+  return Object.keys(d.comprometido).map(ref => ({
+    ref,
+    comprometido: redondo(d.comprometido[ref] - (a.comprometido[ref] || 0)),
+    salidas: redondo(d.salidas[ref] - (a.salidas[ref] || 0))
+  })).filter(x => x.comprometido || x.salidas);
 }
 
 /** Motivo por el que no se puede anular un documento, o '' si se puede. */

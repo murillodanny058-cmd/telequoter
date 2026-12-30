@@ -18,7 +18,7 @@ js/ordenes.js         Entregas, facturas y devoluciones de un pedido (funciones 
 js/calculos.js        Motor de cálculo, validación técnica y sugerencias (funciones puras)
 js/pdf.js             PDF de la cotización
 js/util.js            Utilidades: escapado HTML, formato COP, diálogos, avisos, iconos
-js/vistas/*.js        Pantallas: inicio, cotizador, historial, pedidos, clientes, admin
+js/vistas/*.js        Pantallas: inicio, cotizador, historial, pedidos, clientes, admin, stock
 firestore.rules       Reglas de seguridad de Firestore
 ```
 
@@ -51,7 +51,19 @@ El pedido funciona como la orden de venta. Desde su detalle:
 - Las entregas y facturas no se editan ni se borran: se anulan con un motivo y quedan en el historial. Una entrega facturada o una factura con devoluciones no se puede anular.
 - Todo se guarda dentro del documento del pedido, así que abrirlo no gasta más lecturas. Los números salen de `config/consecutivoEntregas`, `consecutivoFacturas` y `consecutivoDevoluciones`.
 - Las reglas impiden cambiar o borrar lo registrado y repetir números. Los topes de cantidades los comprueba la aplicación, no las reglas.
-- Requiere publicar el `firestore.rules` de esta versión. Sin él, estas acciones muestran "No tienes permiso para esta acción"; lo demás sigue funcionando.
+- Requiere publicar el `firestore.rules` de esta versión. Sin él, estas acciones muestran "No tienes permiso para esta acción".
+
+### Stock
+
+- **Inicio:** cada referencia del catálogo empieza con 50 unidades, o con 1.000 si su unidad es metros (`stockInicial` en `js/catalogo.js`). No se guarda nada hasta el primer movimiento. Los servicios y los ítems fuera del catálogo no llevan stock.
+- **Entradas:** en **Administración → Stock → Registrar entrada** se anota lo que llega de los proveedores y se suma a lo que queda (10 + 50 = 60). También se puede importar un Excel con las columnas `referencia` y `stock`. Queda un historial en `entradas`.
+- **Corregir:** el lápiz de cada referencia reemplaza lo que hay en bodega por un conteo físico, incluido lo apartado para pedidos sin entregar.
+- **Verlo:** la columna **Stock** de cotizaciones y pedidos muestra lo disponible: bodega menos lo apartado en pedidos. Un ítem que no lleva stock muestra "—".
+- **Cotizar no aparta material.** Crear el pedido lo aparta; entregar lo saca de bodega; cancelar el pedido libera lo pendiente; una devolución lo regresa a bodega, salvo que se indique que no.
+- Si no alcanza, el pedido se crea igual (el disponible queda negativo), pero hay que indicar la **fecha estimada de llegada del material**. Se ve en el pedido, en la lista y en su PDF, y se puede cambiar.
+- Se guarda en `existencias`, un documento por referencia, y solo se leen las referencias en pantalla. Importar cuesta una escritura por fila; el plan gratuito permite 20.000 al día.
+- Los pedidos creados antes de este control se descuentan la primera vez que cambian.
+- **Publica las reglas antes que la página:** sin permiso sobre `existencias`, convertir cotizaciones en pedidos falla.
 
 ## Lecturas de Firestore
 

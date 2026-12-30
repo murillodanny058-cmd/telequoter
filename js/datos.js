@@ -10,10 +10,14 @@
      config/consecutivo  → { ultimo: n }  (numeración global COT-xxx)
      config/consecutivoPedidos → { ultimo: n }  (numeración global PED-xxx)
      config/consecutivoEntregas, consecutivoFacturas, consecutivoDevoluciones → igual, para ENT, FAC y DEV
+     existencias/{ref}   → { ref, conteo, entradas, salidas, comprometido }
+                           bodega = conteo (o el stock inicial del catálogo) + entradas − salidas
+     entradas/{id}      → material recibido de proveedores: { fecha, proveedor, documento, autor, lineas: [{ ref, q }] }
    Las entregas, facturas y devoluciones se guardan dentro del pedido: ver ordenes.js */
 
 import * as M from './almacen.js';
 import * as O from './ordenes.js';
+import { stockInicial } from './catalogo.js';
 export { alUsarCopia, cambiarDueno, vencer } from './almacen.js';
 
 const V = '10.12.2';
@@ -99,12 +103,68 @@ export async function eliminarCotizacion(id) {
   M.reflejar('cotizaciones', id, null);
 }
 
+/* ---------- Stock ---------- */
+const refStock = r => ref('existencias', encodeURIComponent(r));
+const vistoStock = new Map(); // ref → { t, x }: evita releer lo mismo al moverse entre pantallas
+const olvidarStock = p => p.items.forEach(i => vistoStock.delete(i.ref));
+/** Stock de unas referencias: { ref: { bodega, comprometido, disponible } }. bodega es null si no lleva stock.
+ *  Cuesta una lectura por referencia con stock (y una por grupo de 30 si no hay ninguna). */
+export async function leerStock(refs) {
+  const l = [...new Set(refs)].filter(r => r && r !== '—'), t = Date.now();
+  const faltan = l.filter(r => !(t - vistoStock.get(r)?.t < 60000));
+  for (let i = 0; i < faltan.length; i += 30) {
+    const grupo = faltan.slice(i, i + 30);
+    const s = await F.getDocs(F.query(col('existencias'), F.where(F.documentId(), 'in', grupo.map(encodeURIComponent))));
+    const hay = new Map(s.docs.map(d => [d.id, d.data()]));
+    grupo.forEach(r => {
+      const d = hay.get(encodeURIComponent(r)) || {}, n = v => Math.round((v || 0) * 1000) / 1000;
+      const comprometido = n(d.comprometido), inicial = d.conteo ?? stockInicial(r) ?? (d.entradas ? 0 : null);
+      const bodega = inicial === null ? null : n(inicial + (d.entradas || 0) - (d.salidas || 0));
+      vistoStock.set(r, { t, x: { bodega, comprometido, disponible: bodega === null ? null : n(bodega - comprometido) } });
+    });
+  }
+  return Object.fromEntries(l.map(r => [r, vistoStock.get(r).x]));
+}
+/* Suma los cambios sin leer antes el stock: dos pedidos a la vez no se pisan.
+   `pedido` y `ms` permiten a las reglas comprobar que va junto con un cambio de ese pedido. */
+function moverStock(tx, pedido, ms, cambios) {
+  cambios.forEach(c => tx.set(refStock(c.ref), {
+    ref: c.ref, comprometido: F.increment(c.comprometido), salidas: F.increment(c.salidas), pedido, ms
+  }, { merge: true }));
+}
+/** Guarda el conteo de bodega de varias referencias (solo administradores). */
+export async function contarStock(lista, autor, avance) {
+  for (let i = 0; i < lista.length; i += 400) {
+    const b = F.writeBatch(db), g = lista.slice(i, i + 400);
+    g.forEach(({ ref: r, cantidad }) => b.set(refStock(r), { ref: r, conteo: cantidad, entradas: 0, salidas: 0, contadoPor: autor, contado_ms: Date.now() }, { merge: true }));
+    await b.commit();
+    g.forEach(x => vistoStock.delete(x.ref));
+    avance?.(i + g.length);
+  }
+}
+
+/** Registra material recibido: se suma a lo que queda en bodega (solo administradores). */
+export async function registrarEntrada(lineas, { proveedor, documento, autor, fechaStr }, avance) {
+  for (let i = 0; i < lineas.length; i += 400) {
+    const b = F.writeBatch(db), g = lineas.slice(i, i + 400);
+    b.set(F.doc(col('entradas')), { fecha: Date.now(), fechaStr, proveedor, documento, autor, uid: auth.currentUser.uid, lineas: g });
+    g.forEach(({ ref: r, q }) => b.set(refStock(r), { ref: r, entradas: F.increment(q) }, { merge: true }));
+    await b.commit();
+    g.forEach(x => vistoStock.delete(x.ref));
+    avance?.(i + g.length);
+  }
+}
+/** Últimas entradas registradas. */
+export async function listarEntradas(n = 10) {
+  return (await F.getDocs(F.query(col('entradas'), F.orderBy('fecha', 'desc'), F.limit(n)))).docs.map(conId);
+}
+
 /* ---------- Pedidos ---------- */
 const errorApp = m => Object.assign(new Error(m), { code: 'app' });
 /** Convierte una cotización en pedido. En una sola transacción copia la cotización guardada,
  *  asigna el número PED y marca la cotización como ganada.
  *  `totalVisto` es el total que la persona confirmó: si otro usuario lo cambió, no se convierte. */
-export async function convertirEnPedido(cotId, { totalVisto, ordenCompra, entrega, tipoEntrega, notas, autor, fechaStr }) {
+export async function convertirEnPedido(cotId, { totalVisto, ordenCompra, entrega, llegada, tipoEntrega, notas, autor, fechaStr }) {
   const cotRef = ref('cotizaciones', cotId), pedRef = ref('pedidos', cotId), nRef = ref('config', 'consecutivoPedidos');
   const r = await F.runTransaction(db, async tx => {
     const s = await tx.get(cotRef);
@@ -120,7 +180,7 @@ export async function convertirEnPedido(cotId, { totalVisto, ordenCompra, entreg
     const { seguimientos = [], actualizado_ms, estado, ...copia } = c;
     const pedido = limpio({
       ...copia, id: cotId, consec, cotizacionId: cotId, cotConsec: c.consec || '', estado: 'pendiente',
-      ordenCompra, entrega, tipoEntrega, notas, creado_ms: ahora, creadoPor: uid,
+      ordenCompra, entrega, llegada, tipoEntrega, notas, stock: true, creado_ms: ahora, actualizado_ms: ahora, creadoPor: uid,
       movimientos: [{ fecha: ahora, fechaStr, autor, uid, estado: 'pendiente' }]
     });
     const cambios = limpio({
@@ -129,10 +189,12 @@ export async function convertirEnPedido(cotId, { totalVisto, ordenCompra, entreg
     });
     tx.set(nRef, { ultimo: n });
     tx.set(pedRef, pedido);
+    moverStock(tx, cotId, ahora, O.cambiosStock(null, pedido));
     tx.update(cotRef, cambios);
     return { pedido, cambios };
   });
   M.reflejar('cotizaciones', cotId, r.cambios, true);
+  olvidarStock(r.pedido);
   return r;
 }
 /** El administrador lee por páginas (más recientes primero) para cuidar la cuota de lecturas.
@@ -158,7 +220,7 @@ export const actualizarPedido = (id, datos, movimiento) =>
    si dos personas registran a la vez, la segunda se valida contra lo que dejó la primera. */
 async function cambiarPedido(id, { autor, fechaStr }, fn) {
   const pRef = ref('pedidos', id);
-  return F.runTransaction(db, async tx => {
+  const r = await F.runTransaction(db, async tx => {
     const s = await tx.get(pRef);
     if (!s.exists()) throw errorApp('Este pedido ya no existe.');
     const p = conId(s), ahora = Date.now();
@@ -166,9 +228,14 @@ async function cambiarPedido(id, { autor, fechaStr }, fn) {
     const { datos, mov } = await fn(p, tx, firma);
     const cambios = limpio({ ...datos, actualizado_ms: ahora, movimientos: [...(p.movimientos || []), { ...firma, ...mov }] });
     cambios.estado = O.estadoSegun({ ...p, ...cambios });
+    cambios.stock = true;
+    const nuevo = { ...p, ...cambios };
     tx.update(pRef, cambios);
-    return { ...p, ...cambios };
+    moverStock(tx, id, ahora, O.cambiosStock(p, nuevo));
+    return nuevo;
   });
+  olvidarStock(r);
+  return r;
 }
 /** Registra una entrega, factura o devolución (`tipo`) y le asigna su número. Devuelve { pedido, num }. */
 export async function registrarDocumento(id, tipo, { autor, fechaStr, envio, ...entrada }) {
