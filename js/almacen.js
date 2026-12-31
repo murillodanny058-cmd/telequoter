@@ -20,6 +20,7 @@ const MIN = 60 * 1000, HORA = 60 * MIN;
    completa: vida máxima de la copia (detecta ediciones hechas a mano en Firebase Console) */
 export const REGLAS = {
   cotizaciones: { campo: 'actualizado_ms', margen: 10 * MIN, fresco: MIN,     alAbrir: false, completa: 24 * HORA },
+  pedidos:      { campo: 'actualizado_ms', margen: 10 * MIN, fresco: MIN,     alAbrir: false, completa: 24 * HORA },
   clientes:     { campo: 'actualizadoMs',  margen: 10 * MIN, fresco: MIN,     alAbrir: false, completa: 24 * HORA },
   referencias:  { campo: 'fechaMs',        margen: 0,        fresco: 5 * MIN, alAbrir: true,  completa: 24 * HORA, paquete: true }
 };
@@ -70,6 +71,10 @@ export async function cambiarDueno(id) {
   mem = {}; enCurso = {}; timers = {};
   if (!id) await disco('readwrite', s => s.clear());
 }
+
+/** Datos sueltos en la misma copia (se borran igual al cerrar sesión). `v` null = borrar. */
+export const leerSuelto = n => disco('readonly', s => s.get(clave(n)));
+export const guardarSuelto = (n, v) => (dueno ? disco('readwrite', s => (v ? s.put(v, clave(n)) : s.delete(clave(n)))) : undefined);
 
 /* ---------- Descarga ---------- */
 function poner(c, n, d) {

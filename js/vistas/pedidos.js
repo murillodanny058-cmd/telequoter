@@ -7,12 +7,10 @@ import { celda, llenar, avisarFaltantes } from './stock.js';
 import { $, $$, esc, html, raw, icono, cop, copCorto, fechaCorta, fechaHora, fechaLarga, hoyISO, coincide, debounce, toast, confirmar, abrirDialogo, precioVenta } from '../util.js';
 
 let cont, filtros = { q: '', estado: '', cobro: false };
+/** Deja la lista filtrada antes de abrirla desde otra pantalla. */
+export const filtrar = f => { filtros = { q: '', estado: '', cobro: false, ...f }; };
 const est = p => ESTADOS_PEDIDO[p.estado] || ESTADOS_PEDIDO.pendiente;
-const abierto = p => !['entregado', 'devuelto', 'cancelado'].includes(p.estado);
-const atrasado = p => abierto(p) && p.entrega && p.entrega < hoyISO();
 const chipCobro = p => { const f = O.estadoFactura(p); return f ? ` <span class="chip ${f.c}">${f.l}</span>` : ''; };
-/* Material en camino: importa mientras quede algo por entregar */
-const espera = p => !!p.llegada && abierto(p);
 const mensaje = e => (e?.code === 'app' ? e.message : D.mensajeError(e));
 
 const opcionesTipo = sel => Object.entries(O.TIPOS_ENTREGA).map(([k, x]) => html`<option value="${k}" ${sel === k ? raw('selected') : ''}>${x.l}</option>`);
@@ -57,7 +55,7 @@ export function convertir(c, alCrear) {
     try {
       const { pedido, cambios } = await D.convertirEnPedido(c.id, { ...leerCampos(body), totalVisto: c.total, autor: S.nombre, fechaStr: fechaHora(Date.now()) });
       Object.assign(c, cambios);
-      if (S.pedidos) S.pedidos.lista.unshift(pedido);
+      if (S.pedidos) S.pedidos.unshift(pedido);
       if (S.borrador?.id === c.id) S.borrador = null;
       cerrar(); alCrear?.(pedido);
       toast(`Pedido ${pedido.consec} creado`);
@@ -78,7 +76,7 @@ export async function render(el, [id]) {
     <div class="card">
       <div class="toolbar">
         <div class="search">${raw(icono('search'))}<input id="p-q" placeholder="Buscar por pedido, factura, entrega, cliente…" value="${filtros.q}" aria-label="Buscar"></div>
-        <select id="p-estado" aria-label="Estado"><option value="">Todos los estados</option>${Object.entries(ESTADOS_PEDIDO).map(([k, e]) => html`<option value="${k}" ${filtros.estado === k ? raw('selected') : ''}>${e.l}</option>`)}</select>
+        <select id="p-estado" aria-label="Estado"><option value="">Todos los estados</option><option value="abiertos" ${filtros.estado === 'abiertos' ? raw('selected') : ''}>Por entregar</option>${Object.entries(ESTADOS_PEDIDO).map(([k, e]) => html`<option value="${k}" ${filtros.estado === k ? raw('selected') : ''}>${e.l}</option>`)}</select>
         <label class="check"><input type="checkbox" id="p-cobro" ${filtros.cobro ? raw('checked') : ''}> Por facturar</label>
       </div>
       <div id="p-lista"><div class="empty"><div class="spinner" style="margin:auto"></div></div></div>
@@ -92,7 +90,7 @@ export async function render(el, [id]) {
   lista();
   if (id) {
     try {
-      const p = S.pedidos.lista.find(x => x.id === id) || await D.obtenerPedido(id);
+      const p = S.pedidos.find(x => x.id === id) || await D.obtenerPedido(id);
       if (p) detalle(p); else toast('No se encontró el pedido', 'err');
     } catch (e) { toast(D.mensajeError(e), 'err'); }
   }
@@ -101,10 +99,10 @@ export async function render(el, [id]) {
 function lista() {
   const box = $('#p-lista', cont);
   if (!box || !S.pedidos) return;
-  const { lista: todos, hayMas } = S.pedidos;
+  const todos = S.pedidos;
   const l = todos.filter(p =>
     coincide(filtros.q, p.consec, p.cotConsec, p.cliente, p.empresa, p.nit, p.ordenCompra, p.vendedor, ...['entregas', 'facturas', 'devoluciones'].flatMap(k => (p[k] || []).flatMap(d => [d.num, d.refExterna]))) &&
-    (!filtros.estado || p.estado === filtros.estado) &&
+    (!filtros.estado || (filtros.estado === 'abiertos' ? O.abierto(p) : p.estado === filtros.estado)) &&
     (!filtros.cobro || O.disponible(p, 'factura').length));
   const tabla = l.length ? `<div class="table-wrap"><table class="t"><thead><tr>
       <th>Número</th><th>Cliente / proyecto</th><th>Estado</th>${S.esAdmin ? '<th class="hide-sm">Vendedor</th>' : ''}<th class="hide-sm">Entrega</th><th class="num">Total</th></tr></thead>
@@ -113,25 +111,16 @@ function lista() {
         <td style="max-width:320px"><div class="li-title">${esc(p.empresa || '—')}</div><div class="li-meta">${esc(p.cliente || p.titulo || '')}</div></td>
         <td><span class="chip ${est(p).c}"><span class="dot"></span>${esc(est(p).l)}</span>${chipCobro(p)}</td>
         ${S.esAdmin ? `<td class="hide-sm muted">${esc(nombreUsuario(p.uid, p))}</td>` : ''}
-        <td class="hide-sm" style="white-space:nowrap;color:var(--${atrasado(p) ? 'red' : 'text-2'})">${p.entrega ? esc(fechaLarga(p.entrega)) + (atrasado(p) ? ' · atrasado' : '') : '—'}${espera(p) ? `<div class="li-meta">Material llega ${esc(fechaLarga(p.llegada))}</div>` : ''}</td>
+        <td class="hide-sm" style="white-space:nowrap;color:var(--${O.atrasado(p) ? 'red' : 'text-2'})">${p.entrega ? esc(fechaLarga(p.entrega)) + (O.atrasado(p) ? ' · atrasado' : '') : '—'}${O.espera(p) ? `<div class="li-meta">Material llega ${esc(fechaLarga(p.llegada))}</div>` : ''}</td>
         <td class="num" style="font-weight:600">${cop(p.total)}</td></tr>`).join('')}</tbody></table></div>`
     : `<div class="empty">${icono('box')}<div>${todos.length ? 'Ningún pedido coincide con los filtros.' : 'Todavía no hay pedidos. Abre una <a href="#/historial">cotización</a> y pulsa "Convertir en pedido".'}</div></div>`;
   const suma = l.filter(p => p.estado !== 'cancelado').reduce((s, p) => s + (+p.total || 0), 0);
-  box.innerHTML = tabla + (todos.length ? `<div class="row" style="padding:12px 20px;border-top:1px solid var(--border);font-size:12px;color:var(--text-3)"><span>${l.length} pedido(s)${hayMas ? ` de los ${todos.length} más recientes` : ''}</span>${hayMas ? '<button class="btn sm" id="p-mas">Cargar anteriores</button>' : ''}<span class="spacer"></span><span>Suma sin cancelados: <b style="color:var(--text)">${copCorto(suma)}</b></span></div>` : '');
+  box.innerHTML = tabla + (todos.length ? `<div class="row" style="padding:12px 20px;border-top:1px solid var(--border);font-size:12px;color:var(--text-3)"><span>${l.length} pedido(s)</span><span class="spacer"></span><span>Suma sin cancelados: <b style="color:var(--text)">${copCorto(suma)}</b></span></div>` : '');
   $$('tr[data-id]', box).forEach(tr => {
     const abrir = () => detalle(todos.find(p => p.id === tr.dataset.id));
     tr.onclick = abrir;
     tr.onkeydown = e => { if (e.key === 'Enter') abrir(); };
   });
-  const mas = $('#p-mas', box);
-  if (mas) mas.onclick = async () => {
-    mas.disabled = true;
-    try {
-      const r = await D.listarPedidos({ todos: true, antesDe: todos[todos.length - 1].creado_ms });
-      S.pedidos = { lista: [...todos, ...r.lista], hayMas: r.hayMas };
-      lista();
-    } catch (e) { toast(D.mensajeError(e), 'err'); mas.disabled = false; }
-  };
 }
 
 /* ================== DETALLE ================== */
@@ -305,7 +294,7 @@ function detalle(p) {
     body.innerHTML = String(html`
       <div class="tabs" role="tablist">${[['pedido', 'Pedido'], ['entrega', 'Entregas' + n('entregas')], ['factura', 'Facturas' + n('facturas')], ['devolucion', 'Devoluciones' + n('devoluciones')]].map(([k, l]) => html`<button role="tab" data-tab="${k}" aria-selected="${tab === k}">${l}</button>`)}</div>
       <div class="stack">
-        <div class="row">${chipEstado(p)}${atrasado(p) ? html`<span class="chip red">Entrega atrasada</span>` : ''}${espera(p) ? html`<span class="chip amber">Material llega ${fechaLarga(p.llegada)}</span>` : ''}
+        <div class="row">${chipEstado(p)}${O.atrasado(p) ? html`<span class="chip red">Entrega atrasada</span>` : ''}${O.espera(p) ? html`<span class="chip amber">Material llega ${fechaLarga(p.llegada)}</span>` : ''}
           <span class="faint" style="font-size:12px">Creado ${fechaCorta(p.creado_ms)} desde <a href="#/historial/${p.cotizacionId}" data-cerrar>${p.cotConsec || 'la cotización'}</a></span></div>
         <div class="row">
           ${hay('entrega') ? html`<button class="btn primary" data-nuevo="entrega">${raw(icono('box'))} Registrar entrega</button>` : ''}

@@ -17,7 +17,7 @@
 
 import * as M from './almacen.js';
 import * as O from './ordenes.js';
-import { stockInicial } from './catalogo.js';
+import { stockInicial, stockMinimo } from './catalogo.js';
 export { alUsarCopia, cambiarDueno, vencer } from './almacen.js';
 
 const V = '10.12.2';
@@ -106,7 +106,16 @@ export async function eliminarCotizacion(id) {
 /* ---------- Stock ---------- */
 const refStock = r => ref('existencias', encodeURIComponent(r));
 const vistoStock = new Map(); // ref → { t, x }: evita releer lo mismo al moverse entre pantallas
-const olvidarStock = p => p.items.forEach(i => vistoStock.delete(i.ref));
+let cambiosDeStock = 0;
+const olvidarRefs = refs => { cambiosDeStock++; refs.forEach(r => vistoStock.delete(r)); return M.guardarSuelto('stockMovido', null); };
+const olvidarStock = p => olvidarRefs(p.items.map(i => i.ref));
+/* Stock de una referencia a partir de su documento en existencias (o {} si no tiene) */
+function calcularStock(r, d) {
+  const n = v => Math.round((v || 0) * 1000) / 1000;
+  const comprometido = n(d.comprometido), inicial = d.conteo ?? stockInicial(r) ?? (d.entradas ? 0 : null);
+  const bodega = inicial === null ? null : n(inicial + (d.entradas || 0) - (d.salidas || 0));
+  return { bodega, comprometido, disponible: bodega === null ? null : n(bodega - comprometido) };
+}
 /** Stock de unas referencias: { ref: { bodega, comprometido, disponible } }. bodega es null si no lleva stock.
  *  Cuesta una lectura por referencia con stock (y una por grupo de 30 si no hay ninguna). */
 export async function leerStock(refs) {
@@ -117,13 +126,26 @@ export async function leerStock(refs) {
     const s = await F.getDocs(F.query(col('existencias'), F.where(F.documentId(), 'in', grupo.map(encodeURIComponent))));
     const hay = new Map(s.docs.map(d => [d.id, d.data()]));
     grupo.forEach(r => {
-      const d = hay.get(encodeURIComponent(r)) || {}, n = v => Math.round((v || 0) * 1000) / 1000;
-      const comprometido = n(d.comprometido), inicial = d.conteo ?? stockInicial(r) ?? (d.entradas ? 0 : null);
-      const bodega = inicial === null ? null : n(inicial + (d.entradas || 0) - (d.salidas || 0));
-      vistoStock.set(r, { t, x: { bodega, comprometido, disponible: bodega === null ? null : n(bodega - comprometido) } });
+      vistoStock.set(r, { t, x: calcularStock(r, hay.get(encodeURIComponent(r)) || {}) });
     });
   }
   return Object.fromEntries(l.map(r => [r, vistoStock.get(r).x]));
+}
+/** Referencias que movieron los pedidos en los últimos 90 días y ya les queda poco disponible, la más escasa primero.
+ *  Solo los pedidos escriben `ms`, así que una importación masiva de cantidades no aumenta esta consulta.
+ *  Cuesta como máximo MAX_MOVIDAS lecturas y se repite cada hora, o antes si este equipo mueve stock. */
+const MAX_MOVIDAS = 150;
+export async function stockBajo(forzar = false) {
+  const turno = cambiosDeStock;
+  let g = forzar ? null : await M.leerSuelto('stockMovido');
+  if (!g || Date.now() - g.t > 3600000) {
+    const s = await F.getDocs(F.query(col('existencias'), F.where('ms', '>', Date.now() - 90 * 86400000), F.orderBy('ms', 'desc'), F.limit(MAX_MOVIDAS)));
+    g = { t: Date.now(), docs: s.docs.map(d => d.data()) };
+    if (turno === cambiosDeStock && !s.metadata.fromCache) M.guardarSuelto('stockMovido', g);
+  }
+  return g.docs.map(d => ({ ref: d.ref, minimo: stockMinimo(d.ref), ...calcularStock(d.ref, d) }))
+    .filter(x => x.disponible !== null && x.disponible <= x.minimo)
+    .sort((a, b) => a.disponible / a.minimo - b.disponible / b.minimo);
 }
 /* Suma los cambios sin leer antes el stock: dos pedidos a la vez no se pisan.
    `pedido` y `ms` permiten a las reglas comprobar que va junto con un cambio de ese pedido. */
@@ -138,7 +160,7 @@ export async function contarStock(lista, autor, avance) {
     const b = F.writeBatch(db), g = lista.slice(i, i + 400);
     g.forEach(({ ref: r, cantidad }) => b.set(refStock(r), { ref: r, conteo: cantidad, entradas: 0, salidas: 0, contadoPor: autor, contado_ms: Date.now() }, { merge: true }));
     await b.commit();
-    g.forEach(x => vistoStock.delete(x.ref));
+    olvidarRefs(g.map(x => x.ref));
     avance?.(i + g.length);
   }
 }
@@ -150,7 +172,7 @@ export async function registrarEntrada(lineas, { proveedor, documento, autor, fe
     b.set(F.doc(col('entradas')), { fecha: Date.now(), fechaStr, proveedor, documento, autor, uid: auth.currentUser.uid, lineas: g });
     g.forEach(({ ref: r, q }) => b.set(refStock(r), { ref: r, entradas: F.increment(q) }, { merge: true }));
     await b.commit();
-    g.forEach(x => vistoStock.delete(x.ref));
+    olvidarRefs(g.map(x => x.ref));
     avance?.(i + g.length);
   }
 }
@@ -194,27 +216,25 @@ export async function convertirEnPedido(cotId, { totalVisto, ordenCompra, entreg
     return { pedido, cambios };
   });
   M.reflejar('cotizaciones', cotId, r.cambios, true);
+  M.reflejar('pedidos', cotId, r.pedido);
   olvidarStock(r.pedido);
   return r;
 }
-/** El administrador lee por páginas (más recientes primero) para cuidar la cuota de lecturas.
- *  El vendedor lee solo los suyos. */
-export const PEDIDOS_PAGINA = 50;
-export async function listarPedidos({ uid, todos, antesDe = null }) {
-  const q = todos
-    ? F.query(col('pedidos'), F.orderBy('creado_ms', 'desc'), ...(antesDe ? [F.startAfter(antesDe)] : []), F.limit(PEDIDOS_PAGINA))
-    : F.query(col('pedidos'), F.where('uid', '==', uid));
-  const s = await F.getDocs(q);
-  return { lista: s.docs.map(conId).sort((a, b) => (b.creado_ms || 0) - (a.creado_ms || 0)), hayMas: !!todos && s.size === PEDIDOS_PAGINA };
+/** El administrador ve todos; el vendedor, solo los suyos. */
+export async function listarPedidos({ uid, todos }) {
+  const l = await M.obtener('pedidos', todos ? null : uid);
+  return l.sort((a, b) => (b.creado_ms || 0) - (a.creado_ms || 0));
 }
 export async function obtenerPedido(id) {
   const s = await F.getDoc(ref('pedidos', id));
   return s.exists() ? conId(s) : null;
 }
 /** Cambia datos del pedido y agrega el movimiento sin pisar los de otros usuarios. */
-export const actualizarPedido = (id, datos, movimiento) =>
-  F.updateDoc(ref('pedidos', id), { ...limpio({ ...datos, actualizado_ms: Date.now() }), movimientos: F.arrayUnion(limpio(movimiento)) });
-
+export async function actualizarPedido(id, datos, movimiento) {
+  const d = limpio({ ...datos, actualizado_ms: Date.now() });
+  await F.updateDoc(ref('pedidos', id), { ...d, movimientos: F.arrayUnion(limpio(movimiento)) });
+  M.reflejar('pedidos', id, d, true);
+}
 
 /* Lee el pedido, aplica `fn(pedido, tx)` → { datos, mov } y guarda, todo en una transacción:
    si dos personas registran a la vez, la segunda se valida contra lo que dejó la primera. */
@@ -234,6 +254,7 @@ async function cambiarPedido(id, { autor, fechaStr }, fn) {
     moverStock(tx, id, ahora, O.cambiosStock(p, nuevo));
     return nuevo;
   });
+  M.reflejar('pedidos', id, r);
   olvidarStock(r);
   return r;
 }

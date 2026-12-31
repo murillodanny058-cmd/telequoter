@@ -15,6 +15,7 @@ js/almacen.js         Copia local de las colecciones, para gastar menos lecturas
 js/estado.js          Sesión y datos en memoria
 js/catalogo.js        Catálogo base de productos y precios
 js/ordenes.js         Entregas, facturas y devoluciones de un pedido (funciones puras)
+js/ventas.js          Ventas del mes y pendientes para Inicio (funciones puras)
 js/calculos.js        Motor de cálculo, validación técnica y sugerencias (funciones puras)
 js/pdf.js             PDF de la cotización
 js/util.js            Utilidades: escapado HTML, formato COP, diálogos, avisos, iconos
@@ -65,9 +66,18 @@ El pedido funciona como la orden de venta. Desde su detalle:
 - Los pedidos creados antes de este control se descuentan la primera vez que cambian.
 - **Publica las reglas antes que la página:** sin permiso sobre `existencias`, convertir cotizaciones en pedidos falla.
 
+## Inicio
+
+- **Pedidos del mes:** total de los pedidos creados en el mes, sin los cancelados.
+- **Facturado este mes:** facturas del mes sin las anuladas, menos las devoluciones registradas en el mes.
+- **Por facturar:** lo entregado que aún no tiene factura. **Por entregar:** lo que falta en los pedidos abiertos. Ambos suman todos los meses.
+- **Entregas pendientes** se ordena por la fecha de entrega del pedido y **Material por llegar** por su fecha de llegada estimada.
+- **Poco stock** avisa cuando lo disponible baja a la quinta parte del stock inicial (10 unidades, o 200 m; `stockMinimo` en `js/catalogo.js`). Solo revisa hasta 150 referencias que los pedidos movieron en los últimos 90 días, y se actualiza cada hora o al pulsar **Actualizar**.
+- Todos los valores incluyen IVA. El vendedor ve solo sus pedidos; el stock es de todo el equipo.
+
 ## Lecturas de Firestore
 
-El plan gratuito tiene un límite diario de lecturas, y Firestore cobra una por documento descargado. `js/almacen.js` guarda en el navegador una copia de cotizaciones, clientes y referencias, y después pide solo lo que cambió. La copia se borra al cerrar sesión.
+El plan gratuito tiene un límite diario de lecturas, y Firestore cobra una por documento descargado. `js/almacen.js` guarda en el navegador una copia de cotizaciones, pedidos, clientes y referencias, y después pide solo lo que cambió. La copia se borra al cerrar sesión.
 
 - El catálogo se publica además comprimido en los documentos `_paquete` y `_paquete-0`, `_paquete-1`… de `referencias`, para que un equipo nuevo no lea miles de referencias una por una. Lo crea y actualiza la app cuando entra un administrador. No los edites; si se borran, se crean de nuevo leyendo todo el catálogo una vez.
 - Toda escritura debe pasar por `js/datos.js` y actualizar la fecha de modificación (`actualizado_ms`, `actualizadoMs` o `fechaMs`). Si no, los demás equipos no ven la edición hasta que su copia vence.
