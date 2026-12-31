@@ -87,6 +87,10 @@ El plan gratuito tiene un límite diario de lecturas, y Firestore cobra una por 
 
 Los cálculos usan el catálogo base de `js/catalogo.js`. Si el administrador guarda un precio para una referencia en **Administración → Catálogo de precios** (a mano o importando Excel/CSV), ese precio reemplaza al base automáticamente en las cotizaciones nuevas. Puedes exportar el catálogo, editar los precios en Excel y volver a importarlo: las referencias existentes se actualizan, no se duplican.
 
+## Publicar cambios
+
+Al fusionar en `main`, GitHub Pages publica en un par de minutos y basta con recargar la página para ver la versión nueva. `index.html` revisa todos los archivos antes de arrancar; si agregas uno a `js/`, súmalo a la lista `MODULOS` de `index.html`.
+
 ## Probar localmente
 
 Los módulos de JavaScript no funcionan abriendo el archivo directamente. Usa un servidor local:
