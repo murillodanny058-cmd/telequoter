@@ -10,7 +10,7 @@
      envios         { 'ENT-001': { tipo, direccion, transportadora, guia, recibe } }  (lo único editable)
    `i` es la posición del material en items[]; `f`, la factura de la que se descuentan esas unidades
    (null si no se habían facturado). Las listas solo crecen: para corregir se anula o se devuelve. */
-import { totales } from './util.js';
+import { totales, hoyISO } from './util.js';
 
 export const TIPOS_ENTREGA = {
   almacen: { l: 'Reclama en almacén', d: [] },
@@ -60,6 +60,12 @@ export function estadoSegun(p) {
   if (!alguno(r, 'porEntregar')) return alguno(r, 'enCliente') ? 'entregado' : 'devuelto';
   return alguno(r, 'enCliente') ? 'parcial' : 'pendiente';
 }
+/** Le queda algo por entregar. */
+export const abierto = p => !['entregado', 'devuelto', 'cancelado'].includes(p.estado);
+export const atrasado = p => abierto(p) && !!p.entrega && p.entrega < hoyISO();
+/** Espera material de un proveedor: importa mientras quede algo por entregar. */
+export const espera = p => abierto(p) && !!p.llegada;
+
 /** Situación de cobro: null si todavía no hay nada entregado ni facturado. */
 export function estadoFactura(p) {
   const r = resumen(p);

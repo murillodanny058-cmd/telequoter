@@ -1,18 +1,21 @@
 /* Vista: inicio (indicadores, embudo, seguimiento pendiente) */
 import * as D from '../datos.js';
-import { S, cotizaciones, usuarios, nombreUsuario, ESTADOS, estadoDe, TIPOS } from '../estado.js';
-import { $, $$, esc, html, raw, icono, cop, copCorto, haceCuanto } from '../util.js';
+import { S, cotizaciones, pedidos, usuarios, nombreUsuario, ESTADOS, estadoDe, TIPOS } from '../estado.js';
+import { $, $$, esc, html, raw, icono, cop, copCorto, haceCuanto, hoyISO, fechaCorta } from '../util.js';
+import { ventasDe, pendientes as pendientesDe } from '../ventas.js';
+import { producto } from '../catalogo.js';
+import { filtrar } from './pedidos.js';
 
 const DIA = 86400000;
 
-export async function render(el) {
+export async function render(el, params, forzar = false) {
   const h = new Date().getHours();
   el.innerHTML = String(html`
   <div class="page">
     <div class="page-head">
       <div><h1>${h < 12 ? 'Buenos días' : h < 19 ? 'Buenas tardes' : 'Buenas noches'}, ${S.nombre.split(' ')[0]}</h1>
-      <p>${S.esAdmin ? 'Resumen comercial de todo el equipo.' : 'Resumen de tus cotizaciones.'}</p></div>
-      <div class="row"><button class="btn lg" id="i-act" title="Descarga de nuevo cotizaciones y clientes desde Firebase">Actualizar</button>
+      <p>${S.esAdmin ? 'Ventas y pendientes de todo el equipo.' : 'Tus ventas y pendientes.'}</p></div>
+      <div class="row"><button class="btn lg" id="i-act" title="Descarga de nuevo cotizaciones, pedidos, clientes y stock desde Firebase">Actualizar</button>
       <a class="btn primary lg" href="#/cotizar">${raw(icono('plus'))} Nueva cotización</a></div>
     </div>
     <div id="i-cuerpo">
@@ -21,27 +24,74 @@ export async function render(el) {
   </div>`);
   $('#i-act', el).onclick = async e => {
     e.currentTarget.disabled = true;
-    await D.vencer('cotizaciones', 'clientes');
+    await D.vencer('cotizaciones', 'clientes', 'pedidos');
     S.clientes = null;
-    render(el);
+    render(el, params, true);
   };
-  let cots;
-  try { [cots] = await Promise.all([cotizaciones(true), usuarios()]); }
+  let cots, peds;
+  // Si fallan los pedidos, lo demás se muestra igual
+  const leerPedidos = pedidos(true).catch(e => { console.warn('pedidos:', e.message); return null; });
+  try { [cots, peds] = await Promise.all([cotizaciones(true), leerPedidos, usuarios()]); }
   catch (e) { $('#i-cuerpo', el).innerHTML = `<div class="card card-pad">${esc(D.mensajeError(e))}</div>`; return; }
-  pintar($('#i-cuerpo', el), cots);
+  pintar($('#i-cuerpo', el), cots, peds);
+  pintarStock($('#i-stock', el), forzar);
 }
 
-function pintar(box, cots) {
+/* ---------- Alertas de operación ---------- */
+const MAX_ALERTAS = 5;
+const diasHasta = iso => Math.round((new Date(iso + 'T12:00:00') - new Date(hoyISO() + 'T12:00:00')) / DIA);
+/* Chip con el plazo: rojo si ya pasó, ámbar si es hoy o mañana */
+function plazo(iso) {
+  if (!iso) return html`<span class="chip">Sin fecha</span>`;
+  const d = diasHasta(iso);
+  if (d < 0) return html`<span class="chip red">Hace ${-d} ${d === -1 ? 'día' : 'días'}</span>`;
+  return html`<span class="chip ${d < 2 ? 'amber' : ''}">${d === 0 ? 'Hoy' : d === 1 ? 'Mañana' : `En ${d} días`}</span>`;
+}
+const filaPedido = (p, campo) => html`<a class="list-item" href="#/pedidos/${p.id}">${plazo(p[campo])}<div class="li-main"><div class="li-title">${p.empresa || '—'}</div><div class="li-meta">${p.consec}${p[campo] ? ' · ' + fechaCorta(new Date(p[campo] + 'T12:00:00')) : ''}</div></div></a>`;
+const alDia = t => html`<div class="empty">${raw(icono('check'))}<div>${t}</div></div>`;
+const sobran = n => (n > MAX_ALERTAS ? html`<div class="li-meta" style="padding:10px 20px">y ${n - MAX_ALERTAS} más</div>` : '');
+
+function alertas(pen) {
+  const caja = (titulo, sub, cuerpo, enlace = '') => html`<section class="card"><div class="card-head"><div><h2>${titulo}</h2><div class="sub">${sub}</div></div>${enlace}</div>${cuerpo}</section>`;
+  const lista = (l, campo, vacio) => (l.length ? html`<div>${l.slice(0, MAX_ALERTAS).map(p => filaPedido(p, campo))}${sobran(l.length)}</div>` : alDia(vacio));
+  const sinLeer = html`<div class="empty">No se pudieron leer los pedidos.</div>`;
+  return html`<div class="alertas">
+    ${caja('Entregas pendientes', pen ? `${pen.porEntregar.length} por entregar${pen.atrasados ? ` · ${pen.atrasados} con atraso` : ''}` : '', pen ? lista(pen.porEntregar, 'entrega', 'No hay entregas pendientes.') : sinLeer,
+      html`<a href="#/pedidos" class="btn ghost sm" data-pedidos="abiertos">Ver todas</a>`)}
+    ${caja('Material por llegar', pen?.llegadasVencidas ? `${pen.llegadasVencidas} con la fecha vencida` : 'Pedidos que esperan a un proveedor', pen ? lista(pen.llegadas, 'llegada', 'Ningún pedido espera material.') : sinLeer)}
+    ${caja('Poco stock', 'Hasta 10 unidades o 200 m', html`<div id="i-stock"><div class="empty"><div class="spinner" style="margin:auto"></div></div></div>`,
+      S.esAdmin ? html`<a href="#/admin/stock" class="btn ghost sm">Ver stock</a>` : '')}
+  </div>`;
+}
+/* Se completa después, para que el resto de Inicio no espere */
+async function pintarStock(box, forzar) {
+  let l;
+  try { l = await D.stockBajo(forzar); }
+  catch (e) { console.warn('stock:', e.message); box.innerHTML = '<div class="empty">No se pudo leer el stock.</div>'; return; }
+  box.innerHTML = String(l.length ? html`<div>${l.slice(0, MAX_ALERTAS).map(x => {
+    const { desc, unit } = producto(x.ref);
+    return html`<div class="list-item" style="cursor:default"><span class="chip ${x.disponible <= 0 ? 'red' : 'amber'}">${x.disponible < 0 ? `Faltan ${-x.disponible}` : x.disponible === 0 ? 'Agotado' : `Quedan ${x.disponible}`}${unit === 'm' && x.disponible ? ' m' : ''}</span><div class="li-main"><div class="li-title mono" title="${x.ref}">${x.ref}</div><div class="li-meta" title="${desc}">${desc}</div></div></div>`;
+  })}${sobran(l.length)}</div>` : alDia('Hay suficiente de lo que se ha pedido.'));
+}
+
+function pintar(box, cots, peds) {
   const ahora = new Date(), mes = ahora.getMonth(), anio = ahora.getFullYear();
   const enMes = (c, m, a) => { const d = new Date(c.creado_ms || 0); return d.getMonth() === m && d.getFullYear() === a; };
   const delMes = cots.filter(c => enMes(c, mes, anio));
   const mesAnt = cots.filter(c => enMes(c, (mes + 11) % 12, mes === 0 ? anio - 1 : anio));
   const suma = l => l.reduce((s, c) => s + (+c.total || 0), 0);
   const totMes = suma(delMes), totAnt = suma(mesAnt);
-  const delta = totAnt ? Math.round((totMes - totAnt) / totAnt * 100) : null;
   const ganadas = cots.filter(c => estadoDe(c) === 'ganada'), perdidas = cots.filter(c => estadoDe(c) === 'perdida');
   const cierre = ganadas.length + perdidas.length ? Math.round(ganadas.length / (ganadas.length + perdidas.length) * 100) : null;
   const abiertas = cots.filter(c => ['enviada', 'en_negociacion', 'sin_respuesta', 'aplazada'].includes(estadoDe(c)));
+
+  /* Ventas reales */
+  const enEsteMes = (m, a) => ms => enMes({ creado_ms: ms }, m, a);
+  const ven = peds && ventasDe(peds, enEsteMes(mes, anio)), venAnt = peds && ventasDe(peds, enEsteMes((mes + 11) % 12, mes === 0 ? anio - 1 : anio));
+  const pen = peds && pendientesDe(peds);
+  const cambio = (a, b) => { const d = Math.round((a - b) / b * 100); return html`<span class="${d >= 0 ? 'up' : 'down'}">${d >= 0 ? '▲' : '▼'} ${Math.abs(d)}%</span> vs. mes anterior`; };
+  const contar = (n, uno, varios) => `${n} ${n === 1 ? uno : varios}`;
+  const kpi = (titulo, valor, sub, filtro) => html`<a class="card kpi" href="#/pedidos" data-pedidos="${filtro}" style="text-decoration:none;color:inherit"><div class="kpi-label">${titulo}</div><div class="kpi-val">${peds ? copCorto(valor()) : '—'}</div><div class="kpi-sub">${peds ? sub() : 'No se pudieron leer los pedidos'}</div></a>`;
 
   /* Últimos 6 meses */
   const meses = [];
@@ -89,7 +139,14 @@ function pintar(box, cots) {
   box.innerHTML = String(html`
     <div class="kpis">
       <a class="card kpi" href="#/historial" style="text-decoration:none;color:inherit"><div class="kpi-label">Cotizado este mes</div><div class="kpi-val">${copCorto(totMes)}</div>
-        <div class="kpi-sub">${delta === null ? 'Sin datos del mes anterior' : raw(`<span class="${delta >= 0 ? 'up' : 'down'}">${delta >= 0 ? '▲' : '▼'} ${Math.abs(delta)}%</span> vs. mes anterior`)}</div></a>
+        <div class="kpi-sub">${totAnt ? cambio(totMes, totAnt) : 'Sin datos del mes anterior'}</div></a>
+      ${kpi('Pedidos del mes', () => ven.vendido, () => html`${contar(ven.pedidos, 'pedido', 'pedidos')}${venAnt.vendido ? html` · ${cambio(ven.vendido, venAnt.vendido)}` : ''}`, '')}
+      ${kpi('Facturado este mes', () => ven.facturado, () => `${contar(ven.facturas, 'factura', 'facturas')}${ven.devuelto ? ` · menos ${copCorto(ven.devuelto)} devueltos` : ''}`, '')}
+      ${kpi('Por facturar', () => pen.valorPorFacturar, () => `${contar(pen.porFacturar.length, 'pedido', 'pedidos')} con entregas sin factura`, 'cobro')}
+    </div>
+    ${alertas(pen)}
+    <div class="kpis">
+      ${kpi('Por entregar', () => pen.valorPorEntregar, () => contar(pen.porEntregar.length, 'pedido abierto', 'pedidos abiertos'), 'abiertos')}
       <div class="card kpi"><div class="kpi-label">Cotizaciones del mes</div><div class="kpi-val">${delMes.length}</div><div class="kpi-sub">Promedio ${copCorto(delMes.length ? totMes / delMes.length : 0)}</div></div>
       <div class="card kpi"><div class="kpi-label">En curso</div><div class="kpi-val">${copCorto(suma(abiertas))}</div><div class="kpi-sub">${abiertas.length} enviadas o en negociación</div></div>
       <div class="card kpi"><div class="kpi-label">Tasa de cierre</div><div class="kpi-val">${cierre === null ? '—' : cierre + '%'}</div><div class="kpi-sub">${ganadas.length} ganadas · ${copCorto(suma(ganadas))}</div></div>
@@ -130,6 +187,10 @@ function pintar(box, cots) {
         </section>
       </div>
     </div>`);
+  $$('[data-pedidos]', box).forEach(a => a.addEventListener('click', () => {
+    const f = a.dataset.pedidos;
+    filtrar(f === 'cobro' ? { cobro: true } : { estado: f });
+  }));
   $$('[data-estado]', box).forEach(a => a.addEventListener('click', () => {
     try { sessionStorage.setItem('tq-filtros', JSON.stringify({ q: '', estado: a.dataset.estado, tipo: '', vend: '' })); } catch (e) {}
   }));

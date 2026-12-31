@@ -8,7 +8,7 @@ export const S = {
   get esAdmin() { return this.perfil?.rol === 'admin'; },
   get nombre() { return this.perfil?.nombre || this.user?.displayName || (this.user?.email || '').split('@')[0]; },
   cotizaciones: null,
-  pedidos: null,       // { lista, hayMas }
+  pedidos: null,
   clientes: null,
   refs: null,
   usuarios: null,

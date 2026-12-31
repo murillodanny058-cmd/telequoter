@@ -227,6 +227,8 @@ export function stockInicial(ref) {
   if (/^(fusi[oó]n|global|punto|servicio)/.test(u)) return null;
   return /^(m|mt|mts|ml|metros?)\.?$/.test(u) ? 1000 : 50;
 }
+/** Con esta cantidad disponible o menos, Inicio avisa que queda poco: la quinta parte del stock inicial. */
+export const stockMinimo = ref => (stockInicial(ref) ?? 50) / 5;
 /** Lista para el buscador: base + referencias propias del administrador. */
 export function todosLosProductos() {
   const m = { ...base };
